@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <LangVersion>preview</LangVersion>
+    <UserSecretsId>Samay.Brain-2024-03-20</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Reporting.fs" />
+    <Compile Include="StatusUpdateNotifier.fs" />
+    <Compile Include="Config.fs" />
+    <Compile Include="Types.fs" />
+    <Compile Include="VectorIndex.fs" />
+    <Compile Include="Database.fs" />
+    <Compile Include="LLMProvider.fs" />
+    <Compile Include="Shared.fs" />
+    <Compile Include="Tools/FileSystem.fs" />
+    <Compile Include="LogManager.fs" />
+    <Compile Include="MemoryRetrieval.fs" />
+    <Compile Include="Learning.fs" />
+    <Compile Include="SemanticSearch.fs" />
+    <Compile Include="ProjectIndexing.fs" />
+    <Compile Include="Security.fs" />
+    <Compile Include="BrainConsultation.fs" />
+    <Compile Include="WorkingMemory.fs" />
+    <Compile Include="GitIntegration.fs" />
+    <Compile Include="Exec.fs" />
+    <Compile Include="LearningEngine.fs" />
+    <Compile Include="WorkflowAnalyzer.fs" />
+    <Compile Include="FailurePredictor.fs" />
+    <Compile Include="RuleEngine.fs" />
+    <Compile Include="TaskEngine.fs" />
+    <Compile Include="Commands.fs" />
+    <Compile Include="Commands/FileSystemHandler.fs" />
+    <Compile Include="ToolRegistry.fs" />
+    <Compile Include="AgenticChatHandler.fs" />
+    <Compile Include="AdvancedLearning.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FSharp.Data" Version="6.3.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.0" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <PackageReference Include="FSharp.SystemTextJson" Version="1.4.34" />
+    <PackageReference Include="Argu" Version="6.2.4" />
+    <PackageReference Include="FSharp.Control.AsyncSeq" Version="3.2.1" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Remove="Newtonsoft.Json" />
+  </ItemGroup>
+
+</Project>
+

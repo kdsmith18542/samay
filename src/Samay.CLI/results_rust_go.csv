@@ -1,0 +1,11 @@
+Language,TestNum,Duration,ResponseLength,Prompt
+Rust,1,3.261454401,1,Create a Rust function that implements a thread-safe LRU cache using Arc and Mutex
+Rust,2,3.271399461,1,Write a Rust async HTTP client with connection pooling and retry logic using reqwest
+Rust,3,3.260911834,1,Implement a Rust CLI tool that parses JSON logs and outputs statistics using clap and serde
+Rust,4,3.244679583,1,Create a Rust WebAssembly module that performs image processing with error handling
+Rust,5,3.265246463,1,Write a Rust network protocol parser using nom combinator library
+Go,1,3.238175383,1,Create a Go REST API with middleware for logging, CORS, and rate limiting using Gin
+Go,2,3.225132228,1,Write a Go gRPC service with streaming and context cancellation
+Go,3,3.228532538,1,Implement a Go worker pool pattern with graceful shutdown using channels
+Go,4,3.235270492,1,Create a Go Kubernetes operator that manages custom resources
+Go,5,3.205425125,1,Write a Go performance monitoring tool that tracks CPU and memory metrics
