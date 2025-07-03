@@ -22,9 +22,9 @@
 ├── vector-db/            # ChromaDB vector database
 ├── llm/                  # LLM models and runners (llama.cpp, etc.)
 ├── samay-vscode-extension/  # VS Code extension
-├── theia-samay-extension/   # Theia IDE extension
 ├── scripts/              # Setup, test, and utility scripts
 ├── tests/                # Automated tests (F#, Python)
+├── test_project/         # Example test project
 ├── models/               # Model binaries and cache
 ├── docs/                 # Documentation and blueprints
 ```
@@ -84,4 +84,4 @@ npm run build
 - See `docs/` for architecture and contribution guidelines
 
 ## License
-This project is private. For licensing, see `LICENSE` or contact the maintainers. 
+This project is private. For licensing, see `LICENSE` or contact the maintainers.

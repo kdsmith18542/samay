@@ -189,4 +189,32 @@ let directoryExists (basePath: string) (dirPath: string) : Result<bool, string> 
         | Error err -> Error err
         | Ok validPath ->
             Ok (Directory.Exists validPath)
-    with ex -> Error $"Error checking directory existence: {ex.Message}" 
+    with ex -> Error $"Error checking directory existence: {ex.Message}"
+
+/// Move or rename file
+let moveFile (basePath: string) (sourcePath: string) (destinationPath: string) : Result<unit, string> =
+    try
+        // Validate source path
+        match validateFilePath basePath sourcePath with
+        | Error err -> Error $"Source path error: {err}"
+        | Ok validSourcePath ->
+            // Validate destination path
+            match validateFilePath basePath destinationPath with
+            | Error err -> Error $"Destination path error: {err}"
+            | Ok validDestPath ->
+                // Check if source file exists
+                if not (File.Exists validSourcePath) then
+                    Error "Source file does not exist"
+                // Check if destination already exists
+                elif File.Exists validDestPath then
+                    Error "Destination file already exists"
+                else
+                    // Ensure destination directory exists
+                    let destDir = Path.GetDirectoryName(validDestPath)
+                    if not (String.IsNullOrEmpty destDir) && not (Directory.Exists destDir) then
+                        Directory.CreateDirectory(destDir) |> ignore
+                    
+                    // Move the file
+                    File.Move(validSourcePath, validDestPath)
+                    Ok ()
+    with ex -> Error $"Error moving file: {ex.Message}" 

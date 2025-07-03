@@ -362,6 +362,24 @@ let createDirectoryExistsTool () : ToolDefinition = {
         }
 }
 
+/// Creates a move file tool definition
+let createMoveFileTool () : ToolDefinition = {
+    Name = "move_file"
+    Description = "Move or rename a file from source to destination"
+    Arguments = [
+        { Name = "sourcePath"; Description = "The source file path to move"; IsRequired = true; Type = "file_path" }
+        { Name = "destinationPath"; Description = "The destination file path"; IsRequired = true; Type = "file_path" }
+    ]
+    Execute = fun config args ->
+        async {
+            let sourcePath = args.["sourcePath"]
+            let destinationPath = args.["destinationPath"]
+            let context = CommandHandler.createCommandContext config sourcePath "move_file"
+            let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (MoveFile (sourcePath, destinationPath))
+            return { Actions = [action] }
+        }
+}
+
 /// Get all available tools
 let getAvailableTools () : ToolDefinition list = [
     createRefactorTool()
@@ -385,6 +403,7 @@ let getAvailableTools () : ToolDefinition list = [
     createFindFilesTool()
     createFileExistsTool()
     createDirectoryExistsTool()
+    createMoveFileTool()
 ]
 
 /// Find a tool by name

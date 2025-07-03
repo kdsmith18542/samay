@@ -155,6 +155,7 @@ type IssuesController (logger : ILogger<IssuesController>) =
                     Status = "open"
                     DateOpened = DateTimeOffset.UtcNow
                     ExternalUrl = ""
+                    GeneratedPlan = None
                 }
                 
                 Database.saveTrackedIssue config issue

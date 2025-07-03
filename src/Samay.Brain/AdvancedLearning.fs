@@ -219,10 +219,13 @@ let handleWorkOnCommandString (context: CommandContext) (issueId: string) = asyn
             // 2. Intelligent planning with learning context
             let! plan = intelligentPlanning context issueData.Title issueData.Description
             
-            // 3. Execute the plan
+            // 3. Save the generated plan to the database
+            Database.updateTrackedIssuePlan context.Config issueId plan
+            
+            // 4. Execute the plan
             let! executionResult = executePlan context plan
             
-            return Ok $"Working on issue {issueId}: {issueData.Title}\nPlan: {plan}\nExecution: {executionResult}"
+            return Ok $"Working on issue {issueId}: {issueData.Title}\nPlan generated and saved to database.\nPlan: {plan}\nExecution: {executionResult}"
     with
     | ex ->
         context.Logger.LogError($"Error in work-on command: {ex.Message}")

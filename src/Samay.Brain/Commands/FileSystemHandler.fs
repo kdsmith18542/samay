@@ -17,6 +17,7 @@ type FileSystemCommand =
     | FindFiles of pattern: string
     | FileExists of path: string
     | DirectoryExists of path: string
+    | MoveFile of sourcePath: string * destinationPath: string
 
 /// Handle file system commands
 let handleFileSystemCommand (basePath: string) (context: CommandContext) (command: FileSystemCommand) : Async<Action> =
@@ -104,6 +105,14 @@ let handleFileSystemCommand (basePath: string) (context: CommandContext) (comman
                     return DisplayMessage { Message = message; Level = "info" }
                 | Error err ->
                     return DisplayMessage { Message = $"Error checking directory existence: {err}"; Level = "error" }
+            
+            | MoveFile (sourcePath, destinationPath) ->
+                logger.LogInformation($"Moving file from {sourcePath} to {destinationPath}")
+                match moveFile basePath sourcePath destinationPath with
+                | Ok _ ->
+                    return DisplayMessage { Message = $"Moved file from {sourcePath} to {destinationPath}"; Level = "success" }
+                | Error err ->
+                    return DisplayMessage { Message = $"Error moving file: {err}"; Level = "error" }
         
         with ex ->
             logger.LogError($"Unexpected error in file system command: {ex.Message}")
@@ -140,8 +149,11 @@ let parseFileSystemCommand (args: string list) : Result<FileSystemCommand, strin
     | "exists" :: "dir" :: path :: _ ->
         Ok (DirectoryExists path)
     
+    | "move" :: sourcePath :: destinationPath :: _ ->
+        Ok (MoveFile (sourcePath, destinationPath))
+    
     | _ ->
-        Error "Invalid file system command. Available commands: list, read, create file, append, overwrite, create dir, find, exists file, exists dir"
+        Error "Invalid file system command. Available commands: list, read, create file, append, overwrite, create dir, find, exists file, exists dir, move"
 
 /// Get help text for file system commands
 let getFileSystemHelp () : string =
@@ -156,6 +168,7 @@ File System Commands:
   find <pattern>                 - Find files by pattern
   exists file <path>             - Check if file exists
   exists dir <path>              - Check if directory exists
+  move <sourcePath> <destinationPath> - Move file
 
 Security: All operations are sandboxed to the project root directory.
 Size limits: Files and content are limited to 2MB.

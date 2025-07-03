@@ -55,6 +55,7 @@ type SimpleArguments =
     | [<AltCommandLine("-ti")>] TrackIssue of title: string * description: string
     | [<AltCommandLine("-wo")>] WorkOn of issueId: string
     | [<AltCommandLine("-ls")>] LogSolution of issueId: string
+    | [<AltCommandLine("-ep")>] ExecutePlan of issueId: string
     
     // Interactive & Utility Commands
     | [<AltCommandLine("-ch")>] Chat of content: string
@@ -106,6 +107,7 @@ type SimpleArguments =
             | TrackIssue _ -> "Create a tracked issue for learning workflow"
             | WorkOn _ -> "Work on specific issue"
             | LogSolution _ -> "Log verified solution"
+            | ExecutePlan _ -> "Execute the generated plan for a tracked issue"
             
             // Interactive & Utility Commands
             | Chat _ -> "Chat with AI"
@@ -793,6 +795,7 @@ module SimpleCLI =
                         Status = "open"
                         DateOpened = DateTimeOffset.UtcNow
                         ExternalUrl = ""
+                        GeneratedPlan = None
                     }
                     
                     try
@@ -840,6 +843,36 @@ module SimpleCLI =
                     | Error errorMessage ->
                         eprintfn "[ERROR] %s" errorMessage
                         return 1
+                
+                | ExecutePlan issueId ->
+                    printfn "[EXECUTE-PLAN] Executing plan for issue: %s" issueId
+                    
+                    // Get the tracked issue to check if it has a generated plan
+                    let issues = Database.getTrackedIssues context.Config context.ProjectId
+                    let targetIssue = issues |> List.tryFind (fun issue -> issue.Id = issueId)
+                    
+                    match targetIssue with
+                    | None ->
+                        eprintfn "[ERROR] Issue %s not found" issueId
+                        return 1
+                    | Some issue ->
+                        match issue.GeneratedPlan with
+                        | None ->
+                            eprintfn "[ERROR] No generated plan found for issue %s. Use 'samay -wo %s' to generate a plan first." issueId issueId
+                            return 1
+                        | Some plan ->
+                            printfn "[PLAN] Executing generated plan:"
+                            printfn "%s" plan
+                            
+                            // Use the agentic chat handler to execute the plan
+                            let! result = AgenticChatHandler.executePlan context issueId plan
+                            match result with
+                            | Ok message ->
+                                printfn "[SUCCESS] Plan executed successfully: %s" message
+                                return 0
+                            | Error errorMessage ->
+                                eprintfn "[ERROR] Plan execution failed: %s" errorMessage
+                                return 1
                 
                 | Chat content ->
                     printfn "[CHAT] Chatting with AI: %s" content

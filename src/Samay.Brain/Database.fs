@@ -63,7 +63,8 @@ module Database =
                 Description TEXT NOT NULL,
                 Status TEXT NOT NULL,
                 DateOpened TEXT NOT NULL,
-                ExternalUrl TEXT
+                ExternalUrl TEXT,
+                GeneratedPlan TEXT
             );
             
             CREATE TABLE IF NOT EXISTS ProjectIndexEntries (
@@ -434,7 +435,7 @@ module Database =
     
     /// Get tracked issues for a project
     let getTrackedIssues (config: AppConfig) (projectId: string) =
-        let sql = "SELECT Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl FROM TrackedIssues WHERE ProjectId = @projectId ORDER BY DateOpened DESC"
+        let sql = "SELECT Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl, GeneratedPlan FROM TrackedIssues WHERE ProjectId = @projectId ORDER BY DateOpened DESC"
         let parameters = [("@projectId", box projectId)]
         
         query config.DbConnectionString sql parameters (fun reader ->
@@ -446,13 +447,14 @@ module Database =
                 Status = reader.GetString(4)
                 DateOpened = DateTimeOffset.Parse(reader.GetString(5))
                 ExternalUrl = reader.GetString(6)
+                GeneratedPlan = if reader.IsDBNull(7) then None else Some(reader.GetString(7))
             })
     
     /// Save a tracked issue
     let saveTrackedIssue (config: AppConfig) (issue: TrackedIssue) =
         let sql = """
-            INSERT INTO TrackedIssues (Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl)
-            VALUES (@id, @projectId, @title, @description, @status, @dateOpened, @externalUrl)
+            INSERT INTO TrackedIssues (Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl, GeneratedPlan)
+            VALUES (@id, @projectId, @title, @description, @status, @dateOpened, @externalUrl, @generatedPlan)
         """
         let parameters = [
             ("@id", box issue.Id)
@@ -462,6 +464,7 @@ module Database =
             ("@status", box issue.Status)
             ("@dateOpened", box (issue.DateOpened.ToString("O")))
             ("@externalUrl", box issue.ExternalUrl)
+            ("@generatedPlan", box (match issue.GeneratedPlan with | Some plan -> plan | None -> null))
         ]
         
         try
@@ -482,6 +485,18 @@ module Database =
         with
         | ex ->
             printfn $"Failed to update tracked issue status: {ex.Message}"
+    
+    /// Update tracked issue generated plan
+    let updateTrackedIssuePlan (config: AppConfig) (issueId: string) (plan: string) =
+        let sql = "UPDATE TrackedIssues SET GeneratedPlan = @plan WHERE Id = @id"
+        let parameters = [("@plan", box plan); ("@id", box issueId)]
+        
+        try
+            executeNonQuery config.DbConnectionString sql parameters
+            printfn $"Updated tracked issue {issueId} generated plan"
+        with
+        | ex ->
+            printfn $"Failed to update tracked issue plan: {ex.Message}"
     
     // Correct type definitions and usage for FailedAttempts
     module FailedAttempts =

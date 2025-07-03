@@ -34,6 +34,7 @@ module Types =
         Status: string  // "open", "closed", "in-progress"
         DateOpened: DateTimeOffset
         ExternalUrl: string  // URL to the issue in an external system like GitLab
+        GeneratedPlan: string option  // The agent's generated plan for this issue
     }
 
     [<CLIMutable>]
