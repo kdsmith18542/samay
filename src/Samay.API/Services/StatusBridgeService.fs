@@ -1,6 +1,8 @@
 namespace Samay.API.Services
 
 open System
+open System.IO
+open System.IO.Pipes
 open System.Text.Json
 open System.Threading.Tasks
 open Microsoft.AspNetCore.SignalR
@@ -8,10 +10,10 @@ open Microsoft.Extensions.Logging
 open Microsoft.Extensions.Hosting
 open Samay.API.Hubs
 open Samay.Brain
-open FSharp.SystemTextJson
+open Samay.Brain.Reporting
 
 /// <summary>
-/// Service that bridges status updates from agent stderr to SignalR clients
+/// Service that bridges status updates from agent via IPC to SignalR clients
 /// </summary>
 type StatusBridgeService(logger: ILogger<StatusBridgeService>, hubContext: IHubContext<TaskHub, ITaskClient>) =
     inherit BackgroundService()
@@ -19,8 +21,11 @@ type StatusBridgeService(logger: ILogger<StatusBridgeService>, hubContext: IHubC
     // In-memory store for running tasks (for reconnection synchronization)
     let runningTasks = System.Collections.Concurrent.ConcurrentDictionary<string, string>()
     
+    // Named pipe for IPC communication with agent
+    let pipeName = "SamayAgentStatus"
+    
     /// <summary>
-    /// Process a status update from agent stderr and broadcast to clients
+    /// Process a status update from agent IPC and broadcast to clients
     /// </summary>
     member this.ProcessStatusUpdate(statusJson: string) =
         try
@@ -28,7 +33,6 @@ type StatusBridgeService(logger: ILogger<StatusBridgeService>, hubContext: IHubC
             
             // Parse the status update
             let options = JsonSerializerOptions(PropertyNameCaseInsensitive = true)
-            options.Converters.Add(JsonFSharpConverter())
             let statusEvent = JsonSerializer.Deserialize<StatusUpdateEvent>(statusJson, options)
             
             if statusEvent.EventType = "StatusUpdate" && not (isNull (box statusEvent.Payload)) then
@@ -66,7 +70,6 @@ type StatusBridgeService(logger: ILogger<StatusBridgeService>, hubContext: IHubC
             for kvp in runningTasks do
                 let statusJson = kvp.Value
                 let options = JsonSerializerOptions(PropertyNameCaseInsensitive = true)
-                options.Converters.Add(JsonFSharpConverter())
                 let statusEvent = JsonSerializer.Deserialize<StatusUpdateEvent>(statusJson, options)
                 
                 // Send status to the specific connection
@@ -80,15 +83,84 @@ type StatusBridgeService(logger: ILogger<StatusBridgeService>, hubContext: IHubC
             logger.LogError(ex, "Error synchronizing connection {ConnectionId}", connectionId)
     
     /// <summary>
-    /// Background service execution (placeholder for now)
+    /// Handle IPC communication with agent using Named Pipes
+    /// </summary>
+    member private this.HandleIpcCommunication(stoppingToken: System.Threading.CancellationToken) =
+        async {
+            logger.LogInformation("Starting IPC communication on pipe: {PipeName}", pipeName)
+            
+            while not stoppingToken.IsCancellationRequested do
+                try
+                    // Create named pipe server
+                    use pipeServer = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Message, PipeOptions.Asynchronous)
+                    
+                    logger.LogDebug("Waiting for agent connection on pipe: {PipeName}", pipeName)
+                    
+                    // Wait for agent to connect
+                    let! _ = pipeServer.WaitForConnectionAsync() |> Async.AwaitTask
+                    
+                    logger.LogInformation("Agent connected to IPC pipe: {PipeName}", pipeName)
+                    
+                    // Handle communication while connected
+                    let! _ = this.HandlePipeCommunication(pipeServer, stoppingToken)
+                    
+                    // Disconnect and wait for next connection
+                    pipeServer.Disconnect()
+                    logger.LogDebug("Agent disconnected from IPC pipe: {PipeName}", pipeName)
+                    
+                with
+                | :? OperationCanceledException ->
+                    logger.LogInformation("IPC communication cancelled")
+                    return ()
+                | ex ->
+                    logger.LogError(ex, "Error in IPC communication, retrying in 5 seconds")
+                    do! Async.Sleep(5000)
+        }
+    
+    /// <summary>
+    /// Handle communication over a connected named pipe
+    /// </summary>
+    member private this.HandlePipeCommunication(pipeServer: NamedPipeServerStream, stoppingToken: System.Threading.CancellationToken) =
+        async {
+            use reader = new StreamReader(pipeServer)
+            
+            while not stoppingToken.IsCancellationRequested && pipeServer.IsConnected do
+                try
+                    // Read a line from the pipe (JSON status update)
+                    let! line = reader.ReadLineAsync() |> Async.AwaitTask
+                    
+                    if not (String.IsNullOrWhiteSpace(line)) then
+                        // Process the status update
+                        this.ProcessStatusUpdate(line)
+                    else
+                        // Empty line might indicate end of communication
+                        do! Async.Sleep(100)
+                        
+                with
+                | :? EndOfStreamException ->
+                    logger.LogDebug("End of stream reached on IPC pipe")
+                    return ()
+                | :? IOException as ex ->
+                    logger.LogDebug("IO error on IPC pipe: {Error}", ex.Message)
+                    return ()
+                | ex ->
+                    logger.LogError(ex, "Error reading from IPC pipe")
+                    return ()
+        }
+    
+    /// <summary>
+    /// Background service execution: use Named Pipes for real IPC communication with agent
     /// </summary>
     override this.ExecuteAsync(stoppingToken: System.Threading.CancellationToken) =
-        System.Threading.Tasks.Task.Run(fun () ->
-            logger.LogInformation("StatusBridgeService started")
+        Task.Run(fun () ->
+            logger.LogInformation("StatusBridgeService started with IPC communication")
             
-            // Keep the service running
+            // Start IPC communication
+            let ipcTask = this.HandleIpcCommunication(stoppingToken) |> Async.StartAsTask
+            
+            // Wait for cancellation
             while not stoppingToken.IsCancellationRequested do
-                System.Threading.Tasks.Task.Delay(5000, stoppingToken).Wait()
-                
+                Task.Delay(1000, stoppingToken).Wait()
+            
             logger.LogInformation("StatusBridgeService stopped")
         )

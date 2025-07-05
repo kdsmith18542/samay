@@ -5,7 +5,7 @@ open System.IO
 open System.Threading.Tasks
 open Samay.Brain.Types
 open Samay.Brain.VectorIndex
-// open Samay.Brain.BrainConsultation
+open Samay.Brain.BrainConsultation
 open Samay.Brain.Learning
 open Samay.Brain.Security
 open Samay.Brain.ProjectIndexing
@@ -16,14 +16,27 @@ open Samay.Brain.Shared
 open Reporting
 open Samay.Brain.WorkingMemory
 open Samay.Brain.GitIntegration
-open Samay.Brain.Exec
-
+open Samay.Brain.ExecSecurity
 
 /// Project-related commands
 type ProjectCommand =
     | Create of name: string * rootPath: string
     | List
     | Info of projectId: string
+
+/// Git-related commands
+type GitCommand =
+    | Status
+    | Branch of branchName: string option
+    | Commit of message: string * files: string list
+    | Push of branch: string option
+    | Pull
+    | Log of maxResults: int option
+    | Diff of filePath: string option
+    | Blame of filePath: string
+    | History of filePath: string * maxResults: int option
+    | Stats of since: string option
+    | IssueInfo of issueId: string
 
 /// All available slash commands
 type SlashCommand =
@@ -42,6 +55,8 @@ type SlashCommand =
     | Issues of projectPath: string
     | WebSearch of query: string
     | Search of query: string
+    | WebCrawl of url: string * maxPages: int * depth: int // Usage: /webcrawl <url> <maxPages> <depth>
+    | Git of GitCommand
     | Version
     | Init
 
@@ -52,11 +67,139 @@ module CommandHandler =
     
     /// Creates an error action for display
     let createErrorAction (message: string) : Action =
-        DisplayMessage { Message = $"Error: {message}"; Level = "error" }
+        { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error: {message}"; Level = "error" } }
 
     /// Creates an info action for display  
     let createInfoAction (message: string) : Action =
-        DisplayMessage { Message = message; Level = "info" }
+        { ActionType = ActionType.DisplayMessage; Payload = box { Message = message; Level = "info" } }
+
+    // Web crawling helper functions
+    let private extractLinksFromHtml (html: string) (baseUrl: string) : string list =
+        try
+            let linkPattern = @"href=[""']([^""']+)[""']"
+            let regex = System.Text.RegularExpressions.Regex(linkPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            let matches = regex.Matches(html)
+            
+            matches
+            |> Seq.cast<System.Text.RegularExpressions.Match>
+            |> Seq.map (fun m -> m.Groups.[1].Value)
+            |> Seq.filter (fun link -> 
+                not (link.StartsWith("#")) && 
+                not (link.StartsWith("javascript:")) &&
+                not (link.StartsWith("mailto:")) &&
+                not (link.StartsWith("tel:"))
+            )
+            |> Seq.map (fun link ->
+                if link.StartsWith("http") then
+                    link
+                else if link.StartsWith("/") then
+                    let uri = System.Uri(baseUrl)
+                    $"{uri.Scheme}://{uri.Host}{link}"
+                else
+                    let uri = System.Uri(baseUrl)
+                    $"{uri.Scheme}://{uri.Host}/{link}"
+            )
+            |> Seq.distinct
+            |> List.ofSeq
+        with
+        | _ -> []
+
+    let private extractTitleFromHtml (html: string) : string =
+        try
+            let titlePattern = @"<title[^>]*>([^<]+)</title>"
+            let regex = System.Text.RegularExpressions.Regex(titlePattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            let m = regex.Match(html)
+            if m.Success then
+                m.Groups.[1].Value.Trim()
+            else
+                "No title found"
+        with
+        | _ -> "No title found"
+
+    let private extractDescriptionFromHtml (html: string) : string =
+        try
+            let descPattern = @"<meta[^>]*name=[""']description[""'][^>]*content=[""']([^""']+)[""']"
+            let regex = System.Text.RegularExpressions.Regex(descPattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            let m = regex.Match(html)
+            if m.Success then
+                m.Groups.[1].Value.Trim()
+            else
+                "No description found"
+        with
+        | _ -> "No description found"
+
+    let private extractMainContent (html: string) : string =
+        try
+            // Remove script and style tags
+            let cleanHtml = 
+                System.Text.RegularExpressions.Regex.Replace(html, @"<script[^>]*>.*?</script>", "", System.Text.RegularExpressions.RegexOptions.Singleline ||| System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                |> fun s -> System.Text.RegularExpressions.Regex.Replace(s, @"<style[^>]*>.*?</style>", "", System.Text.RegularExpressions.RegexOptions.Singleline ||| System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            
+            // Extract text from body
+            let bodyPattern = @"<body[^>]*>(.*?)</body>"
+            let regex = System.Text.RegularExpressions.Regex(bodyPattern, System.Text.RegularExpressions.RegexOptions.Singleline ||| System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            let m = regex.Match(cleanHtml)
+            
+            if m.Success then
+                let bodyContent = m.Groups.[1].Value
+                // Remove HTML tags and decode entities
+                let textContent = 
+                    System.Text.RegularExpressions.Regex.Replace(bodyContent, @"<[^>]+>", " ")
+                    |> fun s -> System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ")
+                    |> fun s -> s.Trim()
+                
+                if textContent.Length > 1000 then
+                    textContent.Substring(0, 1000) + "..."
+                else
+                    textContent
+            else
+                "No main content found"
+        with
+        | _ -> "No main content found"
+
+    let private extractContentBySelector (html: string) (selector: string) : string =
+        try
+            // Basic CSS selector implementation
+            match selector.ToLower() with
+            | "title" -> extractTitleFromHtml html
+            | "body" -> extractMainContent html
+            | s when s.StartsWith(".") ->
+                // Class selector
+                let className = s.Substring(1)
+                let pattern = $@"<[^>]*class=[""'][^""']*{className}[^""']*[""'][^>]*>(.*?)</[^>]*>"
+                let regex = System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.Singleline ||| System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                let matches = regex.Matches(html)
+                if matches.Count > 0 then
+                    matches
+                    |> Seq.cast<System.Text.RegularExpressions.Match>
+                    |> Seq.map (fun m -> m.Groups.[1].Value)
+                    |> String.concat " "
+                else
+                    "No content found for selector"
+            | s when s.StartsWith("#") ->
+                // ID selector
+                let idName = s.Substring(1)
+                let pattern = $@"<[^>]*id=[""']{idName}[""'][^>]*>(.*?)</[^>]*>"
+                let regex = System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.Singleline ||| System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                let m = regex.Match(html)
+                if m.Success then
+                    m.Groups.[1].Value
+                else
+                    "No content found for selector"
+            | _ ->
+                // Tag selector
+                let pattern = $@"<{selector}[^>]*>(.*?)</{selector}>"
+                let regex = System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.Singleline ||| System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                let matches = regex.Matches(html)
+                if matches.Count > 0 then
+                    matches
+                    |> Seq.cast<System.Text.RegularExpressions.Match>
+                    |> Seq.map (fun m -> m.Groups.[1].Value)
+                    |> String.concat " "
+                else
+                    "No content found for selector"
+        with
+        | _ -> "Error extracting content for selector"
 
     /// Helper function to get programming language from file extension
     let private getLanguageFromExtension (extension: string) : string =
@@ -181,17 +324,27 @@ module CommandHandler =
         
         symbols |> List.ofSeq
     /// Helper to get enriched context for LLM calls using brain consultation
-    let private getEnrichedContext (context: CommandContext) (query: string) (filePath: string option) (category: string) (maxTokens: int) =
-        let consultationRequest = makeConsultationRequest 
-                                    context.UserId 
-                                    context.SessionId 
-                                    query 
-                                    context.ProjectId 
-                                    filePath 
-                                    category 
-                                    maxTokens
-        // BrainConsultation.consultBrain context.Config context.Logger context.VectorIndexManager consultationRequest
-        async { return Error "BrainConsultation temporarily disabled" }
+    let getEnrichedContext (context: CommandContext) (query: string) (filePath: string option) (category: string) (maxTokens: int) : Async<Result<ConsultationResult, string>> =
+        async {
+            try
+                let request = {
+                    UserId = context.UserId
+                    SessionId = context.SessionId
+                    Query = query
+                    Context = {| 
+                        ProjectId = Some context.ProjectId
+                        FilePath = filePath
+                        CurrentCommand = Some category
+                    |}
+                    MaxTokens = maxTokens
+                }
+                
+                return! BrainConsultation.consultBrain context.Config context.Logger context.VectorIndexManager request
+            with
+            | ex ->
+                context.Logger.Log($"Error in brain consultation: {ex.Message}")
+                return Error $"Brain consultation failed: {ex.Message}"
+        }
 
     /// Updates user preferences based on interaction effectiveness and feedback
     let private updateUserPreferencesFromInteraction (context: CommandContext) (feedbackData: InteractionFeedback) (consultationResult: Result<ConsultationResult, string>) =
@@ -335,8 +488,24 @@ module CommandHandler =
             match projectCmd with
             | Create (name, rootPath) ->
                 let projectId = Guid.NewGuid().ToString()
-                // For now, just return success without database storage
-                // TODO: Implement Database.saveProject when project tables are ready
+                let now = DateTimeOffset.UtcNow
+                
+                // Create project object
+                let project = {
+                    Id = projectId
+                    Name = name
+                    Description = $"Project created at {rootPath}"
+                    Language = "unknown" // Will be detected during indexing
+                    RootPath = rootPath
+                    Framework = "unknown" // Will be detected during indexing
+                    Status = "active"
+                    CreatedAt = now
+                    LastModified = now
+                    Metadata = Map.empty
+                }
+                
+                // Save project to database
+                Database.saveProject context.Config project
                 
                 // Record learning feedback for project creation
                 let feedbackData = {
@@ -356,9 +525,18 @@ module CommandHandler =
                 
                 return createInfoAction ($"Project '{name}' created with ID {projectId} at {rootPath}.")
             | List ->
-                // For now, return placeholder projects
-                // TODO: Implement Database.listProjects when project tables are ready
-                let msg = "No projects found (project management not yet implemented)."
+                // Get projects from database
+                let projects = Database.listProjects context.Config
+                
+                let msg = 
+                    if projects.IsEmpty then
+                        "No projects found."
+                    else
+                        projects 
+                        |> List.map (fun p -> 
+                            let createdStr = p.CreatedAt.ToString("yyyy-MM-dd HH:mm")
+                            $"• {p.Name} ({p.Id}) - {p.Description}\n  Path: {p.RootPath}\n  Language: {p.Language}, Framework: {p.Framework}\n  Status: {p.Status}\n  Created: {createdStr}")
+                        |> String.concat "\n\n"
                 
                 // Record learning feedback for project listing
                 let feedbackData = {
@@ -369,7 +547,7 @@ module CommandHandler =
                     Context = "List projects"
                     WasSuccessful = true
                     UserFeedback = None
-                    LLMResponse = Some msg
+                    LLMResponse = Some $"Found {projects.Length} projects"
                     ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
                     Timestamp = DateTimeOffset.UtcNow
                 }
@@ -378,9 +556,27 @@ module CommandHandler =
                 
                 return createInfoAction ($"Projects:\n{msg}")
             | Info projectId ->
-                // For now, return placeholder info
-                // TODO: Implement Database.getProject when project tables are ready
-                let msg = $"Project info not yet implemented for ID: {projectId}"
+                // Get project from database
+                let projectOpt = Database.getProject context.Config projectId
+                
+                let msg = 
+                    match projectOpt with
+                    | Some project ->
+                        let createdStr = project.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")
+                        let modifiedStr = project.LastModified.ToString("yyyy-MM-dd HH:mm:ss")
+                        $"# Project Information\n\n" +
+                        $"**Name:** {project.Name}\n" +
+                        $"**ID:** {project.Id}\n" +
+                        $"**Description:** {project.Description}\n" +
+                        $"**Root Path:** {project.RootPath}\n" +
+                        $"**Language:** {project.Language}\n" +
+                        $"**Framework:** {project.Framework}\n" +
+                        $"**Status:** {project.Status}\n" +
+                        $"**Created:** {createdStr}\n" +
+                        $"**Last Modified:** {modifiedStr}\n" +
+                        $"**Metadata:** {project.Metadata.Count} items"
+                    | None ->
+                        $"Project with ID '{projectId}' not found."
                 
                 // Record learning feedback for project info
                 let feedbackData = {
@@ -389,9 +585,9 @@ module CommandHandler =
                     InteractionId = System.Guid.NewGuid().ToString()
                     Command = "project"
                     Context = $"Get info for project {projectId}"
-                    WasSuccessful = true
+                    WasSuccessful = projectOpt.IsSome
                     UserFeedback = None
-                    LLMResponse = Some msg
+                    LLMResponse = Some (if projectOpt.IsSome then "Project found" else "Project not found")
                     ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
                     Timestamp = DateTimeOffset.UtcNow
                 }
@@ -411,16 +607,18 @@ module CommandHandler =
                 if not (File.Exists(filePath)) then
                     return createErrorAction $"File not found: {filePath}"
                 else
-                    let! originalCode = File.ReadAllTextAsync(filePath) |> Async.AwaitTask
+                    let! code = File.ReadAllTextAsync(filePath) |> Async.AwaitTask
                     let! consultationResult = getEnrichedContext context $"Refactor {Path.GetFileName(filePath)}" (Some filePath) "refactor" 4000
-                    let baseSystemPrompt = """You are an expert software engineer. Analyze the provided code and suggest refactoring improvements. Consider:
-1. Code readability and maintainability
-2. Performance optimizations
-3. Best practices for the specific language
-4. Error handling improvements
-5. Design patterns that could be applied
+                    let baseSystemPrompt = """You are a senior software engineer specializing in code refactoring. Analyze the provided code and suggest improvements covering:
 
-Return only the refactored code without explanations or markdown formatting."""
+1. **Code Structure**: Better organization, separation of concerns
+2. **Performance**: Optimization opportunities, efficiency improvements
+3. **Readability**: Clearer naming, better formatting, reduced complexity
+4. **Maintainability**: Easier to modify and extend
+5. **Best Practices**: Language-specific conventions and patterns
+6. **Error Handling**: Robust error handling and validation
+
+Provide specific, actionable refactoring suggestions with code examples."""
 
                     let enrichedSystemPrompt = 
                         match consultationResult with
@@ -429,19 +627,13 @@ Return only the refactored code without explanations or markdown formatting."""
                             baseSystemPrompt + $"\n\n{contextInfo}\n\nUser preferences: {consultation.RelevantUserPreferences}"
                         | Error _ -> baseSystemPrompt
 
-                    let userPrompt = $"""Please refactor this code:
-
-```
-{originalCode}
-```
-
-File: {Path.GetFileName(filePath)}"""
+                    let userPrompt = $"Please refactor this code file:\n\n**File:** {Path.GetFileName(filePath)}\n\n```\n{code}\n```\n\nProvide specific refactoring suggestions with code examples."
 
                     // Call LLM for refactoring suggestions
                     let! llmResult = context.LLMProvider.GetCompletionAsync(enrichedSystemPrompt, userPrompt)
                     
                     match llmResult with
-                    | Ok suggestedCode ->
+                    | Ok refactoredCode ->
                         // Record learning feedback
                         let feedbackData = {
                             UserId = context.UserId
@@ -451,22 +643,15 @@ File: {Path.GetFileName(filePath)}"""
                             Context = filePath
                             WasSuccessful = true
                             UserFeedback = None
-                            LLMResponse = Some suggestedCode
-                            ContextUsed = match consultationResult with 
-                                          | Ok c -> c.EnrichedContext.RelevantHistory 
-                                                   |> List.map (fun e -> e.Id)
-                                          | Error _ -> []
+                            LLMResponse = Some refactoredCode
+                            ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
                             Timestamp = DateTimeOffset.UtcNow
                         }
                         
                         do! recordInteractionFeedbackWithLearning context feedbackData consultationResult
                         
                         Reporting.reportStatus taskId "completed" "Finished" $"Refactor complete for {filePath}"
-                        return DisplayDiff {
-                            FilePath = filePath
-                            OriginalCode = originalCode
-                            SuggestedCode = suggestedCode.Trim()
-                        }
+                        return { ActionType = ActionType.DisplayDiff; Payload = box { FilePath = filePath; OriginalCode = code; SuggestedCode = refactoredCode.Trim() } }
                     | Error llmError ->
                         context.Logger.Log($"LLM error during refactoring: {llmError}")
                         return createErrorAction $"Failed to generate refactoring suggestions: {llmError}"
@@ -507,15 +692,7 @@ Format your response as markdown with clear sections and actionable suggestions.
                             baseSystemPrompt + $"\n\n{contextInfo}\n\nUser preferences: {consultation.RelevantUserPreferences}"
                         | Error _ -> baseSystemPrompt
 
-                    let userPrompt = $"""Please review this code file:
-
-**File:** {Path.GetFileName(filePath)}
-
-```
-{code}
-```
-
-Provide a comprehensive code review with specific suggestions for improvement."""
+                    let userPrompt = $"Please review this code file:\n\n**File:** {Path.GetFileName(filePath)}\n\n```\n{code}\n```\n\nProvide a comprehensive code review with specific suggestions for improvement."
 
                     // Call LLM for code review
                     let! llmResult = context.LLMProvider.GetCompletionAsync(enrichedSystemPrompt, userPrompt)
@@ -532,7 +709,7 @@ Provide a comprehensive code review with specific suggestions for improvement.""
                             WasSuccessful = true
                             UserFeedback = None
                             LLMResponse = Some review
-                            ContextUsed = []
+                            ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
                             Timestamp = DateTimeOffset.UtcNow
                         }
                         
@@ -580,15 +757,7 @@ Format your response as markdown with clear sections and examples. Use language 
                             baseSystemPrompt + $"\n\n{contextInfo}\n\nUser preferences: {consultation.RelevantUserPreferences}"
                         | Error _ -> baseSystemPrompt
 
-                    let userPrompt = $"""Please explain this code file in detail:
-
-**File:** {Path.GetFileName(filePath)}
-
-```
-{code}
-```
-
-Provide a comprehensive explanation that helps understand the code's purpose, structure, and implementation."""
+                    let userPrompt = $"Please explain this code file in detail:\n\n**File:** {Path.GetFileName(filePath)}\n\n```\n{code}\n```\n\nProvide a comprehensive explanation that helps understand the code's purpose, structure, and implementation."
 
                     // Call LLM for code explanation
                     let! llmResult = context.LLMProvider.GetCompletionAsync(enrichedSystemPrompt, userPrompt)
@@ -649,11 +818,7 @@ Return only the code without additional explanations, but include helpful commen
                         baseSystemPrompt + $"\n\n{contextInfo}\n\nUser preferences: {consultation.RelevantUserPreferences}"
                     | Error _ -> baseSystemPrompt
 
-                let userPrompt = $"""Please generate code for the following requirement:
-
-{prompt}
-
-Generate clean, well-documented code that follows best practices for the appropriate programming language."""
+                let userPrompt = $"Please generate code for the following requirement:\n\n{prompt}\n\nGenerate clean, well-documented code that follows best practices for the appropriate programming language."
 
                 // Call LLM for code generation
                 let! llmResult = context.LLMProvider.GetCompletionAsync(enrichedSystemPrompt, userPrompt)
@@ -716,165 +881,104 @@ Generate clean, well-documented code that follows best practices for the appropr
                     else
                         // Collect all symbols and summaries for batch embedding
                         context.Logger.LogInformation("Starting symbol extraction from code files...")
-                        let symbolDocs =
-                            codeFiles
-                            |> Array.mapi (fun i filePath ->
-                                try
-                                    context.Logger.LogInformation($"Processing file {i+1}/{codeFiles.Length}: {Path.GetFileName(filePath)}")
-                                    let fileContent = File.ReadAllText(filePath)
-                                    let fileSize = fileContent.Length
-                                    if fileSize < 100000 then
-                                        let relativePath = Path.GetRelativePath(directoryPath, filePath)
-                                        let language = getLanguageFromExtension (Path.GetExtension(filePath))
-                                        let symbols = extractSymbols fileContent language
-                                        context.Logger.LogInformation($"  Found {symbols.Length} symbols in {relativePath}")
-                                        let summary = $"Code file in {language} with {symbols.Length} symbols"
-                                        symbols |> List.map (fun symbol ->
-                                            let docText = $"{symbol.Name} ({symbol.Type}): {summary}"
-                                            let doc = {
-                                                VectorIndex.ChromaDocument.Id = $"{context.ProjectId}:{relativePath}:{symbol.Name}"
-                                                VectorIndex.ChromaDocument.Document = docText
-                                                VectorIndex.ChromaDocument.Metadata = Map [
-                                                    "type", box "project_index"
-                                                    "project_id", box context.ProjectId
-                                                    "file_path", box relativePath
-                                                    "symbol_name", box symbol.Name
-                                                    "symbol_type", box symbol.Type
-                                                    "line_number", box symbol.LineNumber
-                                                ]
-                                            }
-                                            (doc, symbol, relativePath)
-                                        ) |> Array.ofList
-                                    else 
-                                        let relativePath = Path.GetRelativePath(directoryPath, filePath)
-                                        context.Logger.LogInformation($"  Skipping large file {relativePath} ({fileSize} bytes)")
-                                        [||]
-                                with ex -> 
-                                    context.Logger.Log($"  Error processing {Path.GetFileName(filePath)}: {ex.Message}")
-                                    [||]
-                            )
-                            |> Array.collect id
-
-                        let docs = symbolDocs |> Array.map (fun (doc, _, _) -> doc) |> Array.toList
-                        context.Logger.LogInformation($"Prepared {docs.Length} documents for batch embedding")
-                        
-                        if docs.Length = 0 then
-                            return createErrorAction "No symbols found to index"
-                        else
-                            let! batchResult = VectorIndex.addDocumentsBatch context.VectorIndexManager docs
-                            match batchResult with
-                            | Error err ->
-                                context.Logger.Log($"Batch embedding failed: {err}")
-                                return createErrorAction $"Embedding failed: {err}"
-                            | Ok () ->
-                                context.Logger.LogInformation("Batch embedding successful")
-                                let totalSymbols = docs.Length
-                                let indexedFiles = codeFiles.Length
-
-                                // Save to database (without waiting for embedding)
-                                for (_, symbol, relativePath) in symbolDocs do
-                                    let entry = {
-                                        ProjectId = context.ProjectId
-                                        FilePath = relativePath
-                                        SymbolName = symbol.Name
-                                        SymbolType = symbol.Type
-                                        LineNumber = symbol.LineNumber
-                                        Summary = "Indexed with batch embedding"
-                                        EmbeddingId = System.Guid.NewGuid().ToString()
-                                        Timestamp = DateTimeOffset.UtcNow
-                                    }
-                                    Database.saveProjectIndexEntry context.Config context.VectorIndexManager entry |> ignore
-                                    
-                                    context.Logger.LogInformation($"Index entry created for symbol {entry.SymbolName}")
-
-                                // Record learning feedback for project indexing
-                                let feedbackData = {
-                                    UserId = context.UserId
-                                    SessionId = context.SessionId
-                                    InteractionId = System.Guid.NewGuid().ToString()
-                                    Command = "indexproject"
-                                    Context = directoryPath
-                                    WasSuccessful = true
-                                    UserFeedback = None
-                                    LLMResponse = Some $"Indexed {totalSymbols} symbols from {indexedFiles} files"
-                                    ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
-                                    Timestamp = DateTimeOffset.UtcNow
-                                }
+                        let mutable symbolDocs = []
+                        for filePath in codeFiles do
+                            try
+                                let! content = File.ReadAllTextAsync(filePath) |> Async.AwaitTask
+                                let language = getLanguageFromExtension (Path.GetExtension(filePath))
+                                let symbols = extractSymbols content language
+                                let symbolCount = countSymbols content language
                                 
-                                do! recordInteractionFeedbackWithLearning context feedbackData consultationResult
-
-                                let message = $"""# Project Indexing Complete
-
-**Directory:** {directoryPath}
-**Files Processed:** {indexedFiles} / {codeFiles.Length}
-**Symbols Embedded:** {totalSymbols}
-
-The project has been indexed with GPU-accelerated batch embeddings and is ready for enhanced AI assistance. Use `/explain`, `/refactor`, or `/review` commands for AI-powered code analysis."""
-
-                                Reporting.reportStatus taskId "completed" "Finished" $"Indexing complete for {directoryPath}"
-                                return createInfoAction message
+                                // Create document for each symbol
+                                let fileDocs = symbols |> List.map (fun symbol ->
+                                    {
+                                        Id = $"{Path.GetFileName(filePath)}-{symbol.Name}-{symbol.LineNumber}"
+                                        Document = $"Symbol: {symbol.Name} ({symbol.Type}) at line {symbol.LineNumber} in {Path.GetFileName(filePath)}"
+                                        Metadata = Map.ofList [
+                                            "type", box "symbol"
+                                            "language", box language
+                                            "filePath", box filePath
+                                            "symbolName", box symbol.Name
+                                            "symbolType", box symbol.Type
+                                            "lineNumber", box symbol.LineNumber
+                                        ]
+                                    }
+                                )
+                                symbolDocs <- symbolDocs @ fileDocs
+                            with
+                            | ex ->
+                                context.Logger.Log($"Error processing {filePath}: {ex.Message}")
+                        
+                        // Batch embed all symbols
+                        context.Logger.LogInformation($"Embedding {symbolDocs.Length} symbols...")
+                        let! embeddingResult = VectorIndex.addDocumentsBatch context.VectorIndexManager symbolDocs
+                        
+                        match embeddingResult with
+                        | Ok _ ->
+                            // Record learning feedback
+                            let feedbackData = {
+                                UserId = context.UserId
+                                SessionId = context.SessionId
+                                InteractionId = System.Guid.NewGuid().ToString()
+                                Command = "indexproject"
+                                Context = directoryPath
+                                WasSuccessful = true
+                                UserFeedback = None
+                                LLMResponse = Some $"Indexed {symbolDocs.Length} symbols from {codeFiles.Length} files"
+                                ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
+                                Timestamp = DateTimeOffset.UtcNow
+                            }
+                            
+                            do! recordInteractionFeedback context.Config context.Logger feedbackData
+                            
+                            let message = $"# Project Indexing Complete\n\n**Directory:** {directoryPath}\n**Files Processed:** {codeFiles.Length}\n**Symbols Indexed:** {symbolDocs.Length}\n\n## Indexed Files:\n" +
+                                          (codeFiles |> Array.map (fun f -> $"- {Path.GetFileName(f)}") |> String.concat "\n") +
+                                          "\n\nAll symbols have been embedded and are now searchable."
+                            
+                            Reporting.reportStatus taskId "completed" "Finished" $"Indexed {symbolDocs.Length} symbols from {codeFiles.Length} files"
+                            return createInfoAction message
+                        | Error embeddingError ->
+                            context.Logger.Log($"Embedding error: {embeddingError}")
+                            return createErrorAction $"Failed to embed symbols: {embeddingError}"
+                        
             with
             | ex ->
-                context.Logger.Log($"Error indexing project {directoryPath}: {ex.Message}")
+                context.Logger.Log($"Error indexing project: {ex.Message}")
                 return createErrorAction $"Failed to index project: {ex.Message}"
         }
 
-    /// Handles tool call command with brain consultation for safety and context
+    /// Handles tool call command with enhanced context and learning
     let handleToolCallCommand (context: CommandContext) (command: string list) : Async<Action> =
         async {
-            let taskId = $"toolcall-{Guid.NewGuid()}"
-            let commandStr = String.concat " " command
-            Reporting.reportStatus taskId "running" "Starting" $"Executing tool: {commandStr}..."
+            let taskId = "toolcall-" + System.Guid.NewGuid().ToString()
+            Reporting.reportStatus taskId "running" "Starting" "Executing tool command..."
             try
-                let commandStr = String.concat " " command
-                context.Logger.LogInformation($"Executing tool: {commandStr}")
-                
-                // Get enriched context for tool execution safety and history
-                let! consultationResult = getEnrichedContext context $"Execute command: {commandStr}" None "toolcall" 1000
-                
-                let execParams = {
-                    Command = command
-                    Cwd = None
-                    TimeoutMs = Some 30000 // 30 second timeout
-                }
-                
-                let! result = Exec.executeCommand context.Logger execParams
-                
-                match result with
+                context.Logger.LogInformation("Executing tool command: " + String.concat " " command)
+                // Get enriched context for tool execution
+                let! consultationResult = getEnrichedContext context ("Execute tool: " + String.concat " " command) None "toolcall" 1500
+                // Execute the command using the Exec module
+                let execParams = { Command = command; Cwd = None; TimeoutMs = None; Environment = None }
+                let! outputResult = ExecSecurity.executeCommand context.Logger execParams
+                match outputResult with
                 | Ok output ->
-                    let commandStr = String.concat " " command
-                    let message = 
-                        if output.ExitCode = 0 then
-                            $"""# Tool Execution Successful
-
-**Command:** `{commandStr}`
-**Duration:** {output.DurationMs}ms
-**Exit Code:** {output.ExitCode}
-
-## Output:
-```
-{output.Stdout}
-```"""
+                    let commandJoined = String.concat " " command
+                    let exitCode = output.ExitCode
+                    let stdout = output.StandardOutput
+                    let stderr = output.StandardError
+                    let message =
+                        if exitCode = 0 then
+                            "# Tool Execution Successful\n\n" +
+                            "**Command:** `" + commandJoined + "`\n" +
+                            "**Exit Code:** " + string exitCode + "\n\n" +
+                            "## Output:\n```\n" + stdout + "\n```"
                         else
-                            $"""# Tool Execution Failed
-
-**Command:** `{commandStr}`
-**Duration:** {output.DurationMs}ms
-**Exit Code:** {output.ExitCode}
-
-## Standard Output:
-```
-{output.Stdout}
-```
-
-## Standard Error:
-```
-{output.Stderr}
-```"""
-                    
-                    let commandStr = String.concat " " command
-                    Reporting.reportStatus taskId "completed" "Finished" $"Tool execution complete: {commandStr}"
-                    
+                            "# Tool Execution Failed\n\n" +
+                            "**Command:** `" + commandJoined + "`\n" +
+                            "**Exit Code:** " + string exitCode + "\n\n" +
+                            "## Error Output:\n```\n" + stderr + "\n```\n\n" +
+                            "## Standard Output:\n```\n" + stdout + "\n```"
+                    let commandStr = commandJoined
+                    Reporting.reportStatus taskId "completed" "Finished" ("Tool execution complete: " + commandStr)
                     // Record learning feedback for tool execution
                     let feedbackData = {
                         UserId = context.UserId
@@ -884,25 +988,20 @@ The project has been indexed with GPU-accelerated batch embeddings and is ready 
                         Context = commandStr
                         WasSuccessful = output.ExitCode = 0
                         UserFeedback = None
-                        LLMResponse = Some $"Executed: {commandStr}, Exit Code: {output.ExitCode}"
+                        LLMResponse = Some ("Executed: " + commandStr + ", Exit Code: " + string output.ExitCode)
                         ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
-                        Timestamp = DateTimeOffset.UtcNow
+                        Timestamp = System.DateTimeOffset.UtcNow
                     }
-                    
                     do! recordInteractionFeedback context.Config context.Logger feedbackData
-                    
                     return createInfoAction message
-                
                 | Error errorMsg ->
-                    return createErrorAction $"Tool execution failed: {errorMsg}"
-                    
+                    return createErrorAction ("Tool execution failed: " + errorMsg)
             with
             | ex ->
-                context.Logger.Log($"Error executing tool: {ex.Message}")
-                return createErrorAction $"Failed to execute tool: {ex.Message}"
+                context.Logger.Log("Error executing tool: " + ex.Message)
+                return createErrorAction ("Failed to execute tool: " + ex.Message)
         }
 
-    /// Handles issues detection command
     /// Handles issues detection command
     let handleIssuesCommand (context: CommandContext) (projectPath: string) : Async<Action> =
         async {
@@ -915,17 +1014,7 @@ The project has been indexed with GPU-accelerated batch embeddings and is ready 
                     return createErrorAction $"Directory not found: {projectPath}"
                 else
                     // Consult brain for context before analyzing issues
-                    let consultationRequest = makeConsultationRequest 
-                                                context.UserId 
-                                                context.SessionId 
-                                                $"Analyze issues in project {projectPath}" 
-                                                context.ProjectId 
-                                                None 
-                                                "issues" 
-                                                1500
-                    
-                    // let! consultationResult = consultBrain context.Config context.Logger context.VectorIndexManager consultationRequest
-                    let! consultationResult = async { return Error "BrainConsultation temporarily disabled" }
+                    let! consultationResult = getEnrichedContext context $"Analyze issues in {projectPath}" None "issues" 2000
                     
                     // Get code files for analysis
                     let codeExtensions = [".fs"; ".cs"; ".ts"; ".js"; ".py"; ".go"; ".rs"; ".cpp"; ".c"; ".h"; ".java"]
@@ -966,7 +1055,7 @@ The project has been indexed with GPU-accelerated batch embeddings and is ready 
 
 For each issue found, specify:
 - Type: Security/Performance/Quality
-- Severity: High/Medium/Low  
+- Severity: High/Medium/Low
 - Line/Function: Where the issue occurs
 - Description: Brief explanation
 - Suggestion: How to fix it
@@ -984,15 +1073,10 @@ Only report actual issues, not stylistic preferences."""
                                                 let projectContext = consultation.EnrichedContext.ProjectContext
                                                                     |> List.map (fun entry -> $"- {entry.SymbolType} {entry.SymbolName} in {entry.FilePath}")
                                                                     |> String.concat "\n"
-                                                baseSystemPrompt + $"\n\nRelevant conversation history:\n{historyContext}\n\nRelevant project context:\n{projectContext}\n\nUser preferences: {consultation.RelevantUserPreferences}"
+                                                baseSystemPrompt + "\n\nRelevant conversation history:\n" + historyContext + "\n\nRelevant project context:\n" + projectContext + "\n\nUser preferences: " + consultation.RelevantUserPreferences
                                             | Error _ -> baseSystemPrompt
                                         
-                                        let userPrompt = $"""Analyze this {language} file for issues:
-
-File: {relativePath}
-```{language}
-{fileContent}
-```"""
+                                        let userPrompt = "Analyze this " + language + " file for issues:\n\nFile: " + relativePath + "\n```" + language + "\n" + fileContent + "\n```"
                                         
                                         let! llmResult = context.LLMProvider.GetCompletionAsync(enrichedSystemPrompt, userPrompt)
                                         match llmResult with
@@ -1005,7 +1089,6 @@ File: {relativePath}
                                                 for issue in issues do
                                                     issueDetails.Add($"- {issue}")
                                                     totalIssues <- totalIssues + 1
-                                                    
                                                     if issue.ToLower().Contains("security") then
                                                         securityIssues <- securityIssues + 1
                                                     elif issue.ToLower().Contains("performance") then
@@ -1035,7 +1118,7 @@ File: {relativePath}
                         Context = projectPath
                         WasSuccessful = true
                         UserFeedback = None
-                        LLMResponse = Some $"Found {totalIssues} issues"
+                        LLMResponse = Some ("Found " + string totalIssues + " issues")
                         ContextUsed = 
                             match consultationResult with 
                             | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) 
@@ -1045,30 +1128,28 @@ File: {relativePath}
                     
                     do! recordInteractionFeedback context.Config context.Logger feedbackData
                     
-                    let message = $"# Code Issue Analysis Complete\n\n" +
-                                  $"**Project:** {projectPath}\n" +
-                                  $"**Files Analyzed:** {codeFiles.Length}\n" +
-                                  $"**Total Issues Found:** {totalIssues}\n\n" +
+                    let message = "# Code Issue Analysis Complete\n\n" +
+                                  "**Project:** " + projectPath + "\n" +
+                                  "**Files Analyzed:** " + string codeFiles.Length + "\n" +
+                                  "**Total Issues Found:** " + string totalIssues + "\n\n" +
                                   "## Issue Summary:\n" +
-                                  $"- 🔒 **Security Issues:** {securityIssues}\n" +
-                                  $"- ⚡ **Performance Issues:** {performanceIssues}\n" +  
-                                  $"- 🔧 **Code Quality Issues:** {codeQualityIssues}\n\n" +
-                                  "## Detailed Issues:\n" +
-                                  String.Join("\n", issueDetails) + "\n\n" +
-                                  "Use `/refactor` on specific files to get AI-powered suggestions for fixing these issues."
-                    
-                    let finalMessage = 
-                        if totalIssues = 0 then 
+                                  "- 🔒 **Security Issues:** " + string securityIssues + "\n" +
+                                  "- ⚡ **Performance Issues:** " + string performanceIssues + "\n" +
+                                  "- 🔧 **Code Quality Issues:** " + string codeQualityIssues + "\n\n" +
+                                  "## Detailed Issues:\n" + String.Join("\n", issueDetails) +
+                                  "\n\nUse `/refactor` on specific files to get AI-powered suggestions for fixing these issues."
+                    // Fix for FS0001: Assign if-expression to a value and return it
+                    let finalMessage =
+                        if totalIssues = 0 then
                             message + "\n\n✅ No major issues detected! Your code looks good."
-                        else 
+                        else
                             message
-                    
-                    Reporting.reportStatus taskId "completed" "Finished" $"Issue analysis complete for {projectPath}"
+                    Reporting.reportStatus taskId "completed" "Finished" ("Issue analysis complete for " + projectPath)
                     return createInfoAction finalMessage
             with
             | ex ->
-                context.Logger.Log($"Error analyzing issues in {projectPath}: {ex.Message}")
-                return createErrorAction $"Failed to analyze issues: {ex.Message}"
+                context.Logger.Log("Error analyzing issues in " + projectPath + ": " + ex.Message)
+                return createErrorAction ("Failed to analyze issues: " + ex.Message)
         }
 
     /// Handle feedback command - record user feedback on interactions
@@ -1122,9 +1203,102 @@ File: {relativePath}
                 // Get enriched context for test execution
                 let! consultationResult = getEnrichedContext context $"Run tests for {testPath}" (Some testPath) "test" 2000
                 
-                // TODO: Implement actual test execution logic based on file type/framework
-                // For now, simulate test execution
-                let result = $"Tests executed for {testPath}. All tests passed."
+                // Determine test framework and execute tests
+                let! testResult = 
+                    async {
+                        try
+                            let fileExtension = Path.GetExtension(testPath).ToLower()
+                            let fileName = Path.GetFileName(testPath)
+                            
+                            match fileExtension with
+                            | ".fs" ->
+                                // F# test execution
+                                if fileName.Contains("test") || fileName.Contains("spec") then
+                                    // Try to run with dotnet test
+                                    let projectDir = Path.GetDirectoryName(testPath)
+                                    let! execResult = ExecSecurity.executeCommand context.Logger { 
+                                        Command = ["dotnet"; "test"; "--verbosity"; "quiet"]; 
+                                        Cwd = Some projectDir; 
+                                        TimeoutMs = Some 30000; 
+                                        Environment = None 
+                                    }
+                                    match execResult with
+                                    | Ok output when output.ExitCode = 0 ->
+                                        return $"✅ F# tests passed for {fileName}\n\n{output.StandardOutput}"
+                                    | Ok output ->
+                                        return $"❌ F# tests failed for {fileName}\n\n{output.StandardError}"
+                                    | Error err ->
+                                        return $"⚠️ Could not run F# tests for {fileName}: {err}"
+                                else
+                                    return $"ℹ️ No test framework detected for {fileName}. Use '/generate' to create tests."
+                            
+                            | ".cs" ->
+                                // C# test execution
+                                if fileName.Contains("test") || fileName.Contains("spec") then
+                                    let projectDir = Path.GetDirectoryName(testPath)
+                                    let! execResult = ExecSecurity.executeCommand context.Logger { 
+                                        Command = ["dotnet"; "test"; "--verbosity"; "quiet"]; 
+                                        Cwd = Some projectDir; 
+                                        TimeoutMs = Some 30000; 
+                                        Environment = None 
+                                    }
+                                    match execResult with
+                                    | Ok output when output.ExitCode = 0 ->
+                                        return $"✅ C# tests passed for {fileName}\n\n{output.StandardOutput}"
+                                    | Ok output ->
+                                        return $"❌ C# tests failed for {fileName}\n\n{output.StandardError}"
+                                    | Error err ->
+                                        return $"⚠️ Could not run C# tests for {fileName}: {err}"
+                                else
+                                    return $"ℹ️ No test framework detected for {fileName}. Use '/generate' to create tests."
+                            
+                            | ".py" ->
+                                // Python test execution
+                                if fileName.Contains("test") || fileName.Contains("spec") then
+                                    let projectDir = Path.GetDirectoryName(testPath)
+                                    let! execResult = ExecSecurity.executeCommand context.Logger { 
+                                        Command = ["python"; "-m"; "pytest"; testPath; "-v"]; 
+                                        Cwd = Some projectDir; 
+                                        TimeoutMs = Some 30000; 
+                                        Environment = None 
+                                    }
+                                    match execResult with
+                                    | Ok output when output.ExitCode = 0 ->
+                                        return $"✅ Python tests passed for {fileName}\n\n{output.StandardOutput}"
+                                    | Ok output ->
+                                        return $"❌ Python tests failed for {fileName}\n\n{output.StandardError}"
+                                    | Error err ->
+                                        return $"⚠️ Could not run Python tests for {fileName}: {err}"
+                                else
+                                    return $"ℹ️ No test framework detected for {fileName}. Use '/generate' to create tests."
+                            
+                            | ".js" | ".ts" ->
+                                // JavaScript/TypeScript test execution
+                                if fileName.Contains("test") || fileName.Contains("spec") then
+                                    let projectDir = Path.GetDirectoryName(testPath)
+                                    let! execResult = ExecSecurity.executeCommand context.Logger { 
+                                        Command = ["npm"; "test"]; 
+                                        Cwd = Some projectDir; 
+                                        TimeoutMs = Some 30000; 
+                                        Environment = None 
+                                    }
+                                    match execResult with
+                                    | Ok output when output.ExitCode = 0 ->
+                                        return $"✅ JavaScript/TypeScript tests passed for {fileName}\n\n{output.StandardOutput}"
+                                    | Ok output ->
+                                        return $"❌ JavaScript/TypeScript tests failed for {fileName}\n\n{output.StandardError}"
+                                    | Error err ->
+                                        return $"⚠️ Could not run JavaScript/TypeScript tests for {fileName}: {err}"
+                                else
+                                    return $"ℹ️ No test framework detected for {fileName}. Use '/generate' to create tests."
+                            
+                            | _ ->
+                                return $"ℹ️ Test execution not supported for {fileExtension} files. Use '/generate' to create tests."
+                        
+                        with
+                        | ex ->
+                            return $"❌ Error executing tests for {testPath}: {ex.Message}"
+                    }
                 
                 // Record learning feedback
                 let feedbackData = {
@@ -1135,7 +1309,7 @@ File: {relativePath}
                     Context = testPath
                     WasSuccessful = true
                     UserFeedback = None
-                    LLMResponse = Some result
+                    LLMResponse = Some testResult
                     ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
                     Timestamp = DateTimeOffset.UtcNow
                 }
@@ -1152,7 +1326,7 @@ File: {relativePath}
                 }
                 Database.saveInteraction context.Config context.VectorIndexManager interaction |> ignore
                 Reporting.reportStatus taskId "completed" "Finished" $"Tests complete for {testPath}"
-                return createInfoAction result
+                return createInfoAction testResult
             with ex ->
                 context.Logger.Log($"Error running tests: {ex.Message}")
                 return createErrorAction $"Failed to run tests: {ex.Message}"
@@ -1172,15 +1346,14 @@ File: {relativePath}
                 // Get enriched context for code curation
                 let! consultationResult = getEnrichedContext context $"Curate {language} code: {description}" (Some filePath) "curate" 3000
                 
-                // Use LLM to improve the code based on description and context
                 let baseSystemPrompt = $"""You are an expert {language} developer. Curate and improve the provided code based on the user's description. Focus on:
-1. Code quality and best practices
-2. Performance optimizations
-3. Readability and maintainability
-4. Error handling and robustness
-5. Following language-specific conventions
+1. Code quality and readability
+2. Correctness and best practices
+3. Documentation and comments
+4. Security and performance
+5. Testability
 
-Return the improved code with clear comments explaining the changes made."""
+Return the improved code with comments explaining the changes."""
 
                 let enrichedSystemPrompt = 
                     match consultationResult with
@@ -1195,7 +1368,7 @@ Return the improved code with clear comments explaining the changes made."""
 {fileContent}
 ```
 
-Improve the code and explain the changes made."""
+Return the improved code and explain the changes."""
 
                 let! llmResult = context.LLMProvider.GetCompletionAsync(enrichedSystemPrompt, userPrompt)
                 
@@ -1243,7 +1416,16 @@ Improve the code and explain the changes made."""
                 
                 let message = 
                     match llmResult with
-                    | Ok content -> $"# Code Curation Complete\n\n**File:** {filePath}\n**Description:** {description}\n\n## Curated Code:\n\n```{language}\n{content}\n```"
+                    | Ok content -> $"""# Code Curation Complete
+
+**File:** {filePath}
+**Description:** {description}
+
+## Curated Code:
+
+```{language}
+{content}
+```"""
                     | Error _ -> $"Code curated and saved from {filePath}. LLM enhancement unavailable, but original code preserved."
                 
                 return createInfoAction message
@@ -1392,7 +1574,15 @@ Focus on the {target} and provide clear, professional documentation."""
                 
                 match llmResult with
                 | Ok result -> 
-                    let formattedResult = $"# Docstring for {target}\n\n**File:** {filePath}\n\n## Generated Documentation:\n\n```{language}\n{result}\n```"
+                    let formattedResult = $"""# Docstring for {target}
+
+**File:** {filePath}
+
+## Generated Documentation:
+
+```{language}
+{result}
+```"""
                     return createInfoAction formattedResult
                 | Error err -> return createErrorAction $"LLM error: {err}"
             with ex ->
@@ -1434,9 +1624,13 @@ Focus on the {target} and provide clear, professional documentation."""
                 let answer = extractAnswer responseBody
                 let searchResults =
                     if not (System.String.IsNullOrWhiteSpace(answer)) then
-                        $"# Web Search Result for: \"{query}\"\n\n{answer}"
+                        $"""# Web Search Result for: "{query}"
+
+{answer}"""
                     else
-                        $"# Web Search Result for: \"{query}\"\n\nNo direct answer found. [View on DuckDuckGo](https://duckduckgo.com/?q={System.Uri.EscapeDataString(query)})"
+                        $"""# Web Search Result for: "{query}"
+
+No direct answer found. [View on DuckDuckGo](https://duckduckgo.com/?q={System.Uri.EscapeDataString(query)})"""
 
                 // Record interaction for learning
                 let interaction = {
@@ -1471,7 +1665,9 @@ Focus on the {target} and provide clear, professional documentation."""
                 match searchResults with
                 | Ok results ->
                     if results.Documents.IsEmpty then
-                        let message = $"# Search Results for: \"{query}\"\n\nNo results found in the project database for your query."
+                        let message = $"""# Search Results for: "{query}"
+
+No results found in the project database for your query."""
                         return createInfoAction message
                     else
                         let docs = 
@@ -1480,7 +1676,9 @@ Focus on the {target} and provide clear, professional documentation."""
                             | [] -> []
                         
                         if docs.IsEmpty then
-                            let message = $"# Search Results for: \"{query}\"\n\nNo results found in the project database for your query."
+                            let message = $"""# Search Results for: "{query}"
+
+No results found in the project database for your query."""
                             return createInfoAction message
                         else
                             let distances = 
@@ -1510,7 +1708,11 @@ Focus on the {target} and provide clear, professional documentation."""
                                         | _ -> "Unknown source"
                                     let similarity = 1.0 - distance // Convert distance to similarity
                                     let preview = if doc.Length > 200 then doc.Substring(0, 200) + "..." else doc
-                                    $"**{i + 1}. {source}** (Similarity: {similarity:F3})\n```\n{preview}\n```\n"
+                                    $"""**{i + 1}. {source}** (Similarity: {similarity:F3})
+```
+{preview}
+```
+"""
                                 )
                                 |> String.concat "\n"
                             
@@ -1543,6 +1745,323 @@ Found {relevantDocs.Length} relevant results in the project database:
             with ex ->
                 context.Logger.Log($"Error performing search: {ex.Message}")
                 return createErrorAction $"Failed to perform search: {ex.Message}"
+        }
+
+    /// Handle Git commands
+    let handleGitCommand (context: CommandContext) (gitCmd: GitCommand) : Async<Action> =
+        async {
+            let taskId = $"git-{Guid.NewGuid()}"
+            Reporting.reportStatus taskId "running" "Starting" "Executing Git command..."
+            try
+                context.Logger.LogInformation($"Executing Git command: {gitCmd}")
+                
+                let workingDir = Directory.GetCurrentDirectory()
+                
+                if not (GitIntegration.isGitRepository workingDir) then
+                    return createErrorAction "Not in a git repository"
+                else
+                    match gitCmd with
+                    | Status ->
+                        let! repoInfo = async { return GitIntegration.getRepositoryInfo workingDir }
+                        let! status = async { return GitIntegration.getWorkingDirectoryStatus workingDir }
+                        
+                        match repoInfo, status with
+                        | Ok repo, Ok fileStatus ->
+                            let statusText = 
+                                if repo.IsClean then "Clean" 
+                                else "Modified"
+                            
+                            let fileList = 
+                                fileStatus 
+                                |> List.map (fun f -> $"• {f.FilePath} ({f.Status})")
+                                |> String.concat "\n"
+                            
+                            let message = 
+                                "# Git Repository Status\n\n" +
+                                "**Repository:** " + repo.WorkingDirectory + "\n" +
+                                "**Branch:** " + repo.CurrentBranch + "\n" +
+                                "**Status:** " + statusText + "\n" +
+                                "**Remote:** " + (repo.RemoteUrl |> Option.defaultValue "None") + "\n\n" +
+                                "## File Changes:\n" + fileList
+                            
+                            return createInfoAction message
+                        | Error msg, _ -> return createErrorAction $"Failed to get repository info: {msg}"
+                        | _, Error msg -> return createErrorAction $"Failed to get status: {msg}"
+                    
+                    | Branch branchName ->
+                        match branchName with
+                        | Some name ->
+                            // Create new branch
+                            match GitIntegration.createIssueBranch workingDir "new-branch" (Some name) with
+                            | Ok branch -> return createInfoAction $"Created and switched to branch: {branch}"
+                            | Error msg -> return createErrorAction $"Failed to create branch: {msg}"
+                        | None ->
+                            // List branches
+                            match GitIntegration.getBranches workingDir with
+                            | Ok branches ->
+                                let branchList = 
+                                    branches 
+                                    |> List.map (fun b -> 
+                                        let current = if b.IsCurrent then " (current)" else ""
+                                        let dateStr = b.LastCommitDate.ToString("yyyy-MM-dd HH:mm")
+                                        $"• {b.Name}{current} - {dateStr}"
+                                    )
+                                    |> String.concat "\n"
+                                
+                                let message = "# Git Branches\n\n" + branchList
+                                return createInfoAction message
+                            | Error msg -> return createErrorAction $"Failed to get branches: {msg}"
+                    
+                    | Commit (message, files) ->
+                        match GitIntegration.commitIssueChanges workingDir "issue" message files with
+                        | Ok result -> return createInfoAction $"Commit successful: {result}"
+                        | Error msg -> return createErrorAction $"Failed to commit: {msg}"
+                    
+                    | Push branch ->
+                        let branchName = branch |> Option.defaultValue "current"
+                        match GitIntegration.pushChanges workingDir branchName with
+                        | Ok result -> return createInfoAction $"Push successful: {result}"
+                        | Error msg -> return createErrorAction $"Failed to push: {msg}"
+                    
+                    | Pull ->
+                        match GitIntegration.pullLatestChanges workingDir with
+                        | Ok result -> return createInfoAction $"Pull successful: {result}"
+                        | Error msg -> return createErrorAction $"Failed to pull: {msg}"
+                    
+                    | Log maxResults ->
+                        let limit = maxResults |> Option.defaultValue 10
+                        match GitIntegration.findCommitsByPattern workingDir "" limit with
+                        | Ok commits ->
+                            let commitList = 
+                                commits.Split('\n') 
+                                |> Array.filter (fun s -> s.Trim() <> "")
+                                |> Array.map (fun c -> $"• {c}")
+                                |> String.concat "\n"
+                            
+                            let message = "# Git Log (Last " + string limit + " commits)\n\n" + commitList
+                            return createInfoAction message
+                        | Error msg -> return createErrorAction $"Failed to get log: {msg}"
+                    
+                    | Diff filePath ->
+                        let diffCmd = 
+                            match filePath with
+                            | Some path -> ["diff"; "--"; path]
+                            | None -> ["diff"]
+                        
+                        match GitIntegration.executeGitCommand workingDir diffCmd with
+                        | Ok diff ->
+                            let message = 
+                                match filePath with
+                                | Some path -> $"# Git Diff: {path}\n\n```diff\n{diff}\n```"
+                                | None -> $"# Git Diff\n\n```diff\n{diff}\n```"
+                            
+                            return createInfoAction message
+                        | Error msg -> return createErrorAction $"Failed to get diff: {msg}"
+                    
+                    | Blame filePath ->
+                        match GitIntegration.getFileBlame workingDir filePath with
+                        | Ok blame ->
+                            let message = $"# Git Blame: {filePath}\n\n```\n{blame}\n```"
+                            return createInfoAction message
+                        | Error msg -> return createErrorAction $"Failed to get blame: {msg}"
+                    
+                    | History (filePath, maxResults) ->
+                        let limit = maxResults |> Option.defaultValue 10
+                        match GitIntegration.getFileHistory workingDir filePath limit with
+                        | Ok history ->
+                            let historyList = 
+                                history.Split('\n') 
+                                |> Array.filter (fun s -> s.Trim() <> "")
+                                |> Array.map (fun h -> $"• {h}")
+                                |> String.concat "\n"
+                            
+                            let message = "# File History: " + filePath + "\n\n" + historyList
+                            return createInfoAction message
+                        | Error msg -> return createErrorAction $"Failed to get file history: {msg}"
+                    
+                    | Stats since ->
+                        let sinceDate = 
+                            since 
+                            |> Option.bind (fun s -> 
+                                match DateTime.TryParse(s) with
+                                | true, date -> Some date
+                                | false, _ -> None
+                            )
+                        
+                        match GitIntegration.getCommitStats workingDir sinceDate with
+                        | Ok stats ->
+                            let statsList = 
+                                stats 
+                                |> List.map (fun (author, commits) -> "• " + author + ": " + string commits + " commits")
+                                |> String.concat "\n"
+                            
+                            let sinceText = 
+                                match sinceDate with
+                                | Some d -> let dateStr = d.ToString("yyyy-MM-dd") in " since " + dateStr
+                                | None -> ""
+                            
+                            let message = "# Commit Statistics" + sinceText + "\n\n" + statsList
+                            return createInfoAction message
+                        | Error msg -> return createErrorAction $"Failed to get stats: {msg}"
+                    
+                    | IssueInfo issueId ->
+                        match GitIntegration.getIssueGitInfo issueId with
+                        | Ok gitInfo ->
+                            let commitList = 
+                                gitInfo.RelatedCommits 
+                                |> List.take 5
+                                |> List.map (fun c -> $"• {c}")
+                                |> String.concat "\n"
+                            
+                            let mergeList = 
+                                gitInfo.MergeCommits 
+                                |> List.take 3
+                                |> List.map (fun c -> $"• {c}")
+                                |> String.concat "\n"
+                            
+                            let fileList = 
+                                gitInfo.FileChanges 
+                                |> List.take 10
+                                |> List.map (fun f -> $"• {f}")
+                                |> String.concat "\n"
+                            
+                            let statusText = if gitInfo.Repository.IsClean then "Clean" else "Modified"
+                            let solutionCode = gitInfo.SolutionCode |> Option.defaultValue "[No solution code found]"
+                            let message = 
+                                "# Git Information for Issue " + issueId + "\n\n" +
+                                "**Repository:** " + gitInfo.Repository.WorkingDirectory + "\n" +
+                                "**Branch:** " + gitInfo.Repository.CurrentBranch + "\n" +
+                                "**Status:** " + statusText + "\n\n" +
+                                "## Related Commits:\n" + commitList + "\n\n" +
+                                "## Merge Commits:\n" + mergeList + "\n\n" +
+                                "## Changed Files:\n" + fileList + "\n\n" +
+                                "## Solution Code:\n" + solutionCode
+                            
+                            return createInfoAction message
+                        | Error msg -> return createErrorAction $"Failed to get issue info: {msg}"
+            
+            with
+            | ex ->
+                context.Logger.Log($"Error executing Git command: {ex.Message}")
+                return createErrorAction $"Git command failed: {ex.Message}"
+        }
+
+    /// Handle web crawl command
+    let public handleWebCrawlCommand (context: CommandContext) (url: string) (maxPages: int) (depth: int) : Async<Action> =
+        async {
+            let taskId = $"webcrawl-{Guid.NewGuid()}"
+            Reporting.reportStatus taskId "running" "Starting" $"Crawling {url} (max {maxPages} pages, depth {depth})..."
+            try
+                context.Logger.LogInformation($"Web crawling: {url} with maxPages={maxPages}, depth={depth}")
+                
+                // Validate URL
+                let urlValidation = 
+                    if not (System.Uri.IsWellFormedUriString(url, System.UriKind.Absolute)) then
+                        Some (createErrorAction $"Invalid URL format: {url}")
+                    else
+                        None
+                
+                match urlValidation with
+                | Some errorAction -> return errorAction
+                | None -> 
+                    // Continue with web crawling
+                
+                // Get enriched context for web crawling
+                let! consultationResult = getEnrichedContext context $"Crawl website {url}" None "webcrawl" 2000
+                
+                use client = new System.Net.Http.HttpClient()
+                client.Timeout <- System.TimeSpan.FromSeconds(30)
+                
+                let visitedUrls = System.Collections.Generic.HashSet<string>()
+                let results = ResizeArray<string>()
+                let queue = System.Collections.Generic.Queue<string * int>() // URL * current depth
+                
+                // Start with the initial URL
+                queue.Enqueue(url, 0)
+                
+                let rec crawlPage (currentUrl: string) (currentDepth: int) =
+                    async {
+                        if visitedUrls.Count >= maxPages || currentDepth > depth || visitedUrls.Contains(currentUrl) then
+                            return ()
+                        
+                        visitedUrls.Add(currentUrl) |> ignore
+                        
+                        try
+                            context.Logger.LogInformation($"Crawling: {currentUrl} (depth {currentDepth})")
+                            
+                            let! response = client.GetAsync(currentUrl) |> Async.AwaitTask
+                            if response.IsSuccessStatusCode then
+                                let! html = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                                
+                                // Extract page information
+                                let title = extractTitleFromHtml html
+                                let description = extractDescriptionFromHtml html
+                                let content = extractMainContent html
+                                
+                                let pageResult = $"## {title}\n\n**URL:** {currentUrl}\n**Description:** {description}\n\n**Content:**\n{content}\n\n---\n"
+                                results.Add(pageResult)
+                                
+                                // Extract links for next level crawling
+                                if currentDepth < depth then
+                                    let links = extractLinksFromHtml html currentUrl
+                                    for link in links do
+                                        if not (visitedUrls.Contains(link)) && visitedUrls.Count < maxPages then
+                                            queue.Enqueue(link, currentDepth + 1)
+                                
+                                context.Logger.LogInformation($"Successfully crawled: {currentUrl}")
+                            else
+                                context.Logger.LogWarning($"Failed to crawl {currentUrl}: HTTP {int response.StatusCode}")
+                        
+                        with
+                        | ex ->
+                            context.Logger.LogWarning($"Error crawling {currentUrl}: {ex.Message}")
+                    }
+                
+                // Process the queue
+                while queue.Count > 0 && visitedUrls.Count < maxPages do
+                    let (nextUrl, nextDepth) = queue.Dequeue()
+                    do! crawlPage nextUrl nextDepth
+                
+                // Record learning feedback
+                let feedbackData = {
+                    UserId = context.UserId
+                    SessionId = context.SessionId
+                    InteractionId = System.Guid.NewGuid().ToString()
+                    Command = "webcrawl"
+                    Context = $"{url} (maxPages={maxPages}, depth={depth})"
+                    WasSuccessful = results.Count > 0
+                    UserFeedback = None
+                    LLMResponse = Some $"Crawled {results.Count} pages from {url}"
+                    ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
+                    Timestamp = DateTimeOffset.UtcNow
+                }
+                
+                do! recordInteractionFeedback context.Config context.Logger feedbackData
+                
+                // Record interaction for learning
+                let interaction = {
+                    Id = Guid.NewGuid().ToString()
+                    Timestamp = DateTimeOffset.UtcNow
+                    ProjectId = context.ProjectId
+                    Role = "user"
+                    Content = $"/webcrawl {url} {maxPages} {depth}"
+                    QualityRating = 3
+                }
+                Database.saveInteraction context.Config context.VectorIndexManager interaction |> ignore
+
+                // Fix for FS0001: Assign if-expression to a value and return it
+                let messageContent =
+                    if results.Count > 0 then
+                        $"# Web Crawl Results for: {url}\n\n**Pages Crawled:** {results.Count}\n**Max Pages:** {maxPages}\n**Max Depth:** {depth}\n\n" +
+                        String.concat "\n" results
+                    else
+                        $"# Web Crawl Results for: {url}\n\nNo pages were successfully crawled. This could be due to:\n- Network connectivity issues\n- Invalid URL format\n- Server blocking requests\n- No accessible content found"
+                
+                Reporting.reportStatus taskId "completed" "Finished" $"Web crawl completed: {results.Count} pages from {url}"
+                return createInfoAction messageContent
+            with ex ->
+                context.Logger.Log($"Error during web crawl: {ex.Message}")
+                return createErrorAction $"Failed to crawl website: {ex.Message}"
         }
 
     /// Helper function to create command context
@@ -1595,9 +2114,25 @@ Found {relevantDocs.Length} relevant results in the project database:
                         | WebSearch query -> (query, None, "websearch")
                         | Search query -> (query, None, "search")
                         | Feedback (id, rating) -> ($"{id} {rating}", None, "feedback")
+                        | Git gitCmd -> 
+                            let gitData = 
+                                match gitCmd with
+                                | Status -> "status"
+                                | Branch name -> "branch " + (name |> Option.defaultValue "")
+                                | Commit (msg, files) -> "commit " + msg + " " + (String.concat " " files)
+                                | Push branch -> "push " + (branch |> Option.defaultValue "")
+                                | Pull -> "pull"
+                                | Log maxResults -> "log " + (maxResults |> Option.map string |> Option.defaultValue "")
+                                | Diff filePath -> "diff " + (filePath |> Option.defaultValue "")
+                                | Blame filePath -> "blame " + filePath
+                                | History (filePath, maxResults) -> "history " + filePath + " " + (maxResults |> Option.map string |> Option.defaultValue "")
+                                | Stats since -> "stats " + (since |> Option.defaultValue "")
+                                | IssueInfo issueId -> "issue-info " + issueId
+                            (gitData, None, "git")
                         | Version -> ("version", None, "version")
                         | Init -> ("init", None, "init")
                         | Project _ -> ("project", None, "project")
+                        | WebCrawl (url, maxPages, depth) -> (String.concat " " [url; maxPages.ToString(); depth.ToString()], None, "webcrawl")
                     
                     // Validate the request
                     match Security.validateUserRequest securitySettings context.Logger context.UserId actionName inputData filePath with
@@ -1644,6 +2179,9 @@ Found {relevantDocs.Length} relevant results in the project database:
                         | ToolCall command ->
                             return! handleToolCallCommand context command
                         
+                        | Git gitCmd ->
+                            return! handleGitCommand context gitCmd
+                        
                         | Version ->
                             return createInfoAction "Samay Agent v2.0\nBuild: June 30, 2025"
                         
@@ -1676,9 +2214,330 @@ Found {relevantDocs.Length} relevant results in the project database:
                         
                         | Search query ->
                             return! handleSearchCommand context query
+                        
+                        | WebCrawl (url, maxPages, depth) ->
+                            return! handleWebCrawlCommand context url maxPages depth
                             
             with
             | ex ->
                 context.Logger.Log($"Unexpected error executing command: {ex.Message}")
                 return createErrorAction $"Command execution failed: {ex.Message}"
         }
+
+
+
+
+
+    /// Handle web scrape command - extract content from a URL using optional CSS selector
+    let handleWebScrapeCommand (context: CommandContext) (url: string) (selector: string option) : Async<Action> =
+        async {
+            let taskId = $"webscrape-{Guid.NewGuid()}"
+            Reporting.reportStatus taskId "running" "Starting" $"Scraping {url}..."
+            try
+                context.Logger.LogInformation($"Web scraping: {url} with selector: {selector}")
+                
+                // Validate URL
+                if not (System.Uri.IsWellFormedUriString(url, System.UriKind.Absolute)) then
+                    return! async.Return (createErrorAction $"Invalid URL format: {url}")
+                else
+                    // Get enriched context for web scraping
+                    let! consultationResult = getEnrichedContext context $"Scrape content from {url}" None "webscrape" 1500
+                    use client = new System.Net.Http.HttpClient()
+                    client.Timeout <- System.TimeSpan.FromSeconds(30)
+                    let! response = client.GetAsync(url) |> Async.AwaitTask
+                    if not response.IsSuccessStatusCode then
+                        return! async.Return (createErrorAction $"Failed to fetch {url}: HTTP {int response.StatusCode}")
+                    else
+                        let! html = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                        // Extract content based on selector
+                        let extractedContent = 
+                            match selector with
+                            | Some sel -> extractContentBySelector html sel
+                            | None -> extractMainContent html
+                        // Record learning feedback
+                        let feedbackData = {
+                            UserId = context.UserId
+                            SessionId = context.SessionId
+                            InteractionId = System.Guid.NewGuid().ToString()
+                            Command = "webscrape"
+                            Context = url + " (selector: " + (selector |> Option.defaultValue "none") + ")"
+                            WasSuccessful = not (String.IsNullOrWhiteSpace(extractedContent))
+                            UserFeedback = None
+                            LLMResponse = Some extractedContent
+                            ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
+                            Timestamp = DateTimeOffset.UtcNow
+                        }
+                        do! recordInteractionFeedback context.Config context.Logger feedbackData
+                        // Record interaction for learning
+                        let interaction = {
+                            Id = Guid.NewGuid().ToString()
+                            Timestamp = DateTimeOffset.UtcNow
+                            ProjectId = context.ProjectId
+                            Role = "user"
+                            Content = "/webscrape " + url + " " + (selector |> Option.defaultValue "")
+                            QualityRating = 3
+                        }
+                        Database.saveInteraction context.Config context.VectorIndexManager interaction |> ignore
+                        let message = "# Web Scrape Results for: " + url + "\n\n**Selector:** " + (selector |> Option.defaultValue "main content") + "\n\n**Extracted Content:**\n\n" + extractedContent
+                        Reporting.reportStatus taskId "completed" "Finished" $"Web scrape completed for {url}"
+                        return createInfoAction message
+            with ex ->
+                context.Logger.Log($"Error during web scrape: {ex.Message}")
+                return createErrorAction $"Failed to scrape website: {ex.Message}"
+        }
+
+    /// Handle web extract links command - extract links from a URL with optional filtering
+    let handleWebExtractLinksCommand (context: CommandContext) (url: string) (filter: string option) : Async<Action> =
+        async {
+            let taskId = $"webextractlinks-{Guid.NewGuid()}"
+            Reporting.reportStatus taskId "running" "Starting" $"Extracting links from {url}..."
+            try
+                context.Logger.LogInformation($"Web extract links: {url} with filter: {filter}")
+                // Validate URL
+                if not (System.Uri.IsWellFormedUriString(url, System.UriKind.Absolute)) then
+                    return! async.Return (createErrorAction $"Invalid URL format: {url}")
+                else
+                    // Get enriched context for link extraction
+                    let! consultationResult = getEnrichedContext context $"Extract links from {url}" None "webextractlinks" 1500
+                    use client = new System.Net.Http.HttpClient()
+                    client.Timeout <- System.TimeSpan.FromSeconds(30)
+                    let! response = client.GetAsync(url) |> Async.AwaitTask
+                    if not response.IsSuccessStatusCode then
+                        return! async.Return (createErrorAction $"Failed to fetch {url}: HTTP {int response.StatusCode}")
+                    else
+                        let! html = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                        // Extract all links
+                        let allLinks = extractLinksFromHtml html url
+                        // Apply filter if provided
+                        let filteredLinks = 
+                            match filter with
+                            | Some filterText -> 
+                                allLinks |> List.filter (fun link -> 
+                                    link.ToLower().Contains(filterText.ToLower()) ||
+                                    link.Contains(filterText)
+                                )
+                            | None -> allLinks
+                        // Record learning feedback
+                        let feedbackData = {
+                            UserId = context.UserId
+                            SessionId = context.SessionId
+                            InteractionId = System.Guid.NewGuid().ToString()
+                            Command = "webextractlinks"
+                            Context = url + " (filter: " + (filter |> Option.defaultValue "none") + ")"
+                            WasSuccessful = filteredLinks.Length > 0
+                            UserFeedback = None
+                            LLMResponse = Some $"Found {filteredLinks.Length} links"
+                            ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
+                            Timestamp = DateTimeOffset.UtcNow
+                        }
+                        do! recordInteractionFeedback context.Config context.Logger feedbackData
+                        // Record interaction for learning
+                        let interaction = {
+                            Id = Guid.NewGuid().ToString()
+                            Timestamp = DateTimeOffset.UtcNow
+                            ProjectId = context.ProjectId
+                            Role = "user"
+                            Content = "/webextractlinks " + url + " " + (filter |> Option.defaultValue "")
+                            QualityRating = 3
+                        }
+                        Database.saveInteraction context.Config context.VectorIndexManager interaction |> ignore
+                        let linksList = filteredLinks |> List.mapi (fun i link -> $"{i + 1}. {link}") |> String.concat "\n"
+                        let message = "# Web Link Extraction Results for: " + url + "\n\n**Filter:** " + (filter |> Option.defaultValue "none") + "\n**Total Links Found:** " + string filteredLinks.Length + "\n\n**Links:**\n\n" + linksList
+                        Reporting.reportStatus taskId "completed" "Finished" $"Link extraction completed: {filteredLinks.Length} links from {url}"
+                        return createInfoAction message
+            with ex ->
+                context.Logger.Log($"Error during link extraction: {ex.Message}")
+                return createErrorAction $"Failed to extract links: {ex.Message}"
+        }
+
+    /// Handle web download command - download files from URLs with optional destination
+    let handleWebDownloadCommand (context: CommandContext) (url: string) (destination: string option) : Async<Action> =
+        async {
+            let taskId = $"webdownload-{Guid.NewGuid()}"
+            Reporting.reportStatus taskId "running" "Starting" $"Downloading from {url}..."
+            try
+                context.Logger.LogInformation($"Web download: {url} to destination: {destination}")
+                // Validate URL
+                if not (System.Uri.IsWellFormedUriString(url, System.UriKind.Absolute)) then
+                    return! async.Return (createErrorAction $"Invalid URL format: {url}")
+                else
+                    // Get enriched context for file download
+                    let! consultationResult = getEnrichedContext context $"Download file from {url}" None "webdownload" 1500
+                    use client = new System.Net.Http.HttpClient()
+                    client.Timeout <- System.TimeSpan.FromSeconds(60) // Longer timeout for downloads
+                    let! response = client.GetAsync(url) |> Async.AwaitTask
+                    if not response.IsSuccessStatusCode then
+                        return! async.Return (createErrorAction $"Failed to download {url}: HTTP {int response.StatusCode}")
+                    else
+                        // Determine destination path
+                        let destinationPath = 
+                            match destination with
+                            | Some dest -> dest
+                            | None -> 
+                                let uri = System.Uri(url)
+                                let fileName = Path.GetFileName(uri.LocalPath)
+                                if String.IsNullOrEmpty(fileName) then
+                                    $"download_{Guid.NewGuid()}.bin"
+                                else
+                                    fileName
+                        // Ensure directory exists
+                        let directory = Path.GetDirectoryName(destinationPath)
+                        if not (String.IsNullOrEmpty(directory)) && not (Directory.Exists(directory)) then
+                            Directory.CreateDirectory(directory) |> ignore
+                        // Download the file
+                        let! fileBytes = response.Content.ReadAsByteArrayAsync() |> Async.AwaitTask
+                        do! File.WriteAllBytesAsync(destinationPath, fileBytes) |> Async.AwaitTask
+                        // Get file info
+                        let fileInfo = FileInfo(destinationPath)
+                        let fileSize = fileInfo.Length
+                        let fileSizeFormatted = 
+                            if fileSize < 1024L then $"{fileSize} B"
+                            elif fileSize < 1024L * 1024L then $"{fileSize / 1024L} KB"
+                            else $"{fileSize / (1024L * 1024L)} MB"
+                        // Record learning feedback
+                        let feedbackData = {
+                            UserId = context.UserId
+                            SessionId = context.SessionId
+                            InteractionId = System.Guid.NewGuid().ToString()
+                            Command = "webdownload"
+                            Context = $"{url} -> {destinationPath}"
+                            WasSuccessful = true
+                            UserFeedback = None
+                            LLMResponse = Some $"Downloaded {fileSizeFormatted} to {destinationPath}"
+                            ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
+                            Timestamp = DateTimeOffset.UtcNow
+                        }
+                        do! recordInteractionFeedback context.Config context.Logger feedbackData
+                        // Record interaction for learning
+                        let interaction = {
+                            Id = Guid.NewGuid().ToString()
+                            Timestamp = DateTimeOffset.UtcNow
+                            ProjectId = context.ProjectId
+                            Role = "user"
+                            Content = "/webdownload " + url + " " + (destination |> Option.defaultValue "")
+                            QualityRating = 3
+                        }
+                        Database.saveInteraction context.Config context.VectorIndexManager interaction |> ignore
+                        let message = $"# Web Download Complete\n\n**URL:** {url}\n**Destination:** {destinationPath}\n**File Size:** {fileSizeFormatted}\n**Status:** Successfully downloaded"
+                        Reporting.reportStatus taskId "completed" "Finished" $"Download completed: {fileSizeFormatted} to {destinationPath}"
+                        return createInfoAction message
+            with ex ->
+                context.Logger.Log($"Error during file download: {ex.Message}")
+                return createErrorAction $"Failed to download file: {ex.Message}"
+        }
+
+    /// Handle database query command - execute database queries and return results
+    let handleDatabaseQueryCommand (context: CommandContext) (query: string) : Async<Action> =
+        async {
+            let taskId = $"databasequery-{Guid.NewGuid()}"
+            Reporting.reportStatus taskId "running" "Starting" $"Executing database query..."
+            try
+                context.Logger.LogInformation($"Database query: {query}")
+                
+                // Get enriched context for database query
+                let! consultationResult = getEnrichedContext context $"Execute database query: {query}" None "databasequery" 1500
+                
+                // Basic SQL injection prevention (simple check for dangerous keywords)
+                let dangerousKeywords = ["DROP"; "DELETE"; "TRUNCATE"; "ALTER"; "CREATE"; "INSERT"; "UPDATE"]
+                let hasDangerousKeyword = dangerousKeywords |> List.exists (fun keyword -> 
+                    query.ToUpper().Contains(keyword)
+                )
+                
+                if hasDangerousKeyword then
+                    return! async.Return (createErrorAction $"Query contains potentially dangerous keywords. Only SELECT queries are allowed for security reasons.")
+                else
+                    // Implement real database query execution
+                    let queryResult = 
+                        try
+                            if not (query.ToUpper().Contains("SELECT")) then
+                                Error "Only SELECT queries are supported for security reasons."
+                            else
+                                // Execute the query using the database connection
+                                use conn = new Microsoft.Data.Sqlite.SqliteConnection(context.Config.DbConnectionString)
+                                conn.Open()
+                                use cmd = new Microsoft.Data.Sqlite.SqliteCommand(query, conn)
+                                use reader = cmd.ExecuteReader()
+                                
+                                let results = ResizeArray<string>()
+                                let columnNames = ResizeArray<string>()
+                                
+                                // Get column names
+                                for i = 0 to reader.FieldCount - 1 do
+                                    columnNames.Add(reader.GetName(i))
+                                
+                                // Build header
+                                let header = "| " + (columnNames |> String.concat " | ") + " |"
+                                let separator = "| " + (columnNames |> Seq.map (fun _ -> "---") |> String.concat " | ") + " |"
+                                results.Add(header)
+                                results.Add(separator)
+                                
+                                // Read data rows
+                                let mutable rowCount = 0
+                                while reader.Read() && rowCount < 100 do // Limit to 100 rows for safety
+                                    let row = ResizeArray<string>()
+                                    for i = 0 to reader.FieldCount - 1 do
+                                        let value = if reader.IsDBNull(i) then "NULL" else reader.GetValue(i).ToString()
+                                        row.Add(value)
+                                    results.Add("| " + (row |> String.concat " | ") + " |")
+                                    rowCount <- rowCount + 1
+                                
+                                if rowCount >= 100 then
+                                    results.Add($"\n*Note: Limited to first 100 rows for performance*")
+                                
+                                Ok (String.concat "\n" results)
+                        with
+                        | ex -> Error $"Query execution failed: {ex.Message}"
+                    
+                    match queryResult with
+                    | Ok result ->
+                        // Record learning feedback
+                        let feedbackData = {
+                            UserId = context.UserId
+                            SessionId = context.SessionId
+                            InteractionId = System.Guid.NewGuid().ToString()
+                            Command = "databasequery"
+                            Context = query
+                            WasSuccessful = true
+                            UserFeedback = None
+                            LLMResponse = Some result
+                            ContextUsed = match consultationResult with | Ok c -> c.EnrichedContext.RelevantHistory |> List.map (fun e -> e.Id) | Error _ -> []
+                            Timestamp = DateTimeOffset.UtcNow
+                        }
+                        
+                        do! recordInteractionFeedback context.Config context.Logger feedbackData
+                        
+                        // Record interaction for learning
+                        let interaction = {
+                            Id = Guid.NewGuid().ToString()
+                            Timestamp = DateTimeOffset.UtcNow
+                            ProjectId = context.ProjectId
+                            Role = "user"
+                            Content = $"/databasequery {query}"
+                            QualityRating = 3
+                        }
+                        Database.saveInteraction context.Config context.VectorIndexManager interaction |> ignore
+                        
+                        let message = $"# Database Query Results\n\n**Query:** `{query}`\n\n**Results:**\n\n```\n{result}\n```"
+                        
+                        Reporting.reportStatus taskId "completed" "Finished" "Database query executed successfully"
+                        return createInfoAction message
+                        
+                    | Error errorMsg ->
+                        return! async.Return (createErrorAction $"Database query failed: {errorMsg}")
+                    
+            with ex ->
+                context.Logger.Log($"Error executing database query: {ex.Message}")
+                return! async.Return (createErrorAction $"Failed to execute database query: {ex.Message}")
+        }
+
+    // Public wrapper functions for ToolRegistry access
+    let handleWebCrawlCommandWrapper (context: CommandContext) (url: string) (maxPages: int) (depth: int) : Async<Action> = 
+        handleWebCrawlCommand context url maxPages depth
+    let handleWebScrapeCommandWrapper (context: CommandContext) (url: string) (selector: string option) : Async<Action> = 
+        handleWebScrapeCommand context url selector
+    let handleWebExtractLinksCommandWrapper (context: CommandContext) (url: string) (filter: string option) : Async<Action> = 
+        handleWebExtractLinksCommand context url filter
+    let handleWebDownloadCommandWrapper (context: CommandContext) (url: string) (destination: string option) : Async<Action> = 
+        handleWebDownloadCommand context url destination
+
+

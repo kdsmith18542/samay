@@ -190,11 +190,11 @@ module LLMProvider =
                 httpClient.DefaultRequestHeaders.Add("x-api-key", config.ApiKey.Value)
                 httpClient.DefaultRequestHeaders.Add("anthropic-version", "2023-06-01")
             | LMStudio when config.ApiKey.IsSome ->
-                // For llama.cpp server, which uses the --api-key parameter
+                // For llama.cpp server with Bearer token authentication using model name as API key
                 httpClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {config.ApiKey.Value}")
             | _ -> ()
             
-            httpClient.Timeout <- TimeSpan.FromSeconds(120.0)  // Increase timeout for local LLM
+            httpClient.Timeout <- TimeSpan.FromSeconds(60.0)  // Increase timeout for local LLM server
         
         let getEndpointUrl () =
             let baseUrl = 
@@ -226,7 +226,7 @@ module LLMProvider =
                 Model = config.ModelName
                 Messages = messages
                 Temperature = config.Temperature
-                MaxTokens = config.MaxTokens
+                MaxTokens = config.MaxTokens  // Use the configured max tokens
                 Stream = false
             }
         
@@ -241,24 +241,28 @@ module LLMProvider =
                     let! responseContent = response.Content.ReadAsStringAsync() |> Async.AwaitTask
                     
                     if not response.IsSuccessStatusCode then
-                        return Error (RequestFailed $"HTTP {int response.StatusCode}: {responseContent}")
+                        let errorMsg = $"HTTP {int response.StatusCode}: {responseContent}"
+                        printfn "[LLM ERROR] %s" errorMsg
+                        return Error (RequestFailed errorMsg)
                     else
                         try
                             let result = JsonSerializer.Deserialize<LLMResponse>(responseContent, jsonOptions)
                             match result.Choices with
-                            | choice :: _ -> return Ok choice.Message.Content
+                            | choice :: _ -> 
+                                let cleanedContent = choice.Message.Content.Trim()
+                                printfn "[LLM SUCCESS] Response length: %d chars" cleanedContent.Length
+                                return Ok cleanedContent
                             | _ -> return Error (ParseError "No choices in response")
                         with ex ->
+                            printfn "[LLM PARSE ERROR] %s" ex.Message
                             return Error (ParseError $"Failed to parse response: {ex.Message}")
-                with ex ->
+                with 
+                | :? System.Threading.Tasks.TaskCanceledException ->
+                    printfn "[LLM TIMEOUT] Request timed out after 30 seconds"
+                    return Error (RequestFailed "Request timed out - LLM server may be slow or unavailable")
+                | ex ->
+                    printfn "[LLM REQUEST ERROR] %s" ex.Message
                     return Error (RequestFailed $"Request failed: {ex.Message}")
-            }
-        
-        // Implemented getChatCompletion to return a simulated response
-        member this.getChatCompletion(messages) =
-            async {
-                let simulatedResponse = "Simulated chat completion response"
-                return Ok simulatedResponse
             }
         
         interface ILLMProvider with
@@ -416,10 +420,6 @@ CODE:
             | Error e -> 
                 return Error (sprintf "%A" e)
         }
-
-    let getChatCompletion (provider: ILLMProvider) (messages: LLMMessage list) =
-        // Dummy stub for buildability
-        async { return Error (ProviderError "LLMProvider.getChatCompletion not implemented") }
 
     /// Index a project and persist the ProjectIndex record
     let indexProject (provider: ILLMProvider) (config: AppConfig) (vectorIndexManager: VectorIndex.VectorIndexManager) (projectId: string) (projectPath: string) : Async<Result<string, string>> =

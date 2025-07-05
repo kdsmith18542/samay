@@ -113,16 +113,34 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this._conversation.push(userMsg);
         this._postMessage();
 
-        // Show processing indicator
-        this._view?.webview.postMessage({
-            command: 'setProcessing',
+        // Show processing indicator immediately
+        const processingMsg: ChatMessage = {
+            role: 'assistant',
+            content: '⏳ Processing your request...',
+            timestamp: new Date(),
+            messageId: `processing_${Date.now()}`,
             isProcessing: true
-        });
+        };
+        this._conversation.push(processingMsg);
+        this._postMessage();
 
         try {
             console.log('Sending message to backend:', text);
-            const response = await this._backendService.sendChatMessage(text);
+            
+            // Add timeout handling
+            const timeoutPromise = new Promise((_, reject) => 
+                setTimeout(() => reject(new Error('Request timed out after 60 seconds')), 60000)
+            );
+            
+            const response = await Promise.race([
+                this._backendService.sendChatMessage(text),
+                timeoutPromise
+            ]) as any;
+            
             console.log('Backend response:', response);
+            
+            // Remove processing message
+            this._conversation = this._conversation.filter(msg => msg.messageId !== processingMsg.messageId);
             
             // Parse the response to check for agentic loop features
             const responseData = response.data || response;
@@ -159,11 +177,26 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             };
             
             this._conversation.push(assistantMsg);
-        } catch (e) {
+        } catch (e: any) {
             console.error('Backend error:', e);
+            
+            // Remove processing message
+            this._conversation = this._conversation.filter(msg => msg.messageId !== processingMsg.messageId);
+            
+            let errorMessage = 'Error contacting backend';
+            if (e.message?.includes('timeout')) {
+                errorMessage = '⏰ Request timed out. The server may be busy. Please try again.';
+            } else if (e.message?.includes('Network Error') || e.code === 'ECONNREFUSED') {
+                errorMessage = '🔌 Cannot connect to the backend server. Please check if the server is running.';
+            } else if (e.response?.status === 500) {
+                errorMessage = '🔧 Server error occurred. Please try a simpler request.';
+            } else {
+                errorMessage = `❌ ${e.message || 'Unknown error occurred'}`;
+            }
+            
             const errorMsg: ChatMessage = {
                 role: 'assistant',
-                content: `Error contacting backend: ${e}`,
+                content: errorMessage,
                 timestamp: new Date(),
                 messageId: `error_${Date.now()}`
             };
@@ -709,11 +742,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         function renderMessages() {
             const container = document.getElementById('messages');
             container.innerHTML = '';
-
+            
             messages.forEach((message, index) => {
                 const messageDiv = document.createElement('div');
                 messageDiv.className = \`message \${message.role}-message\`;
-
+                
                 const header = document.createElement('div');
                 header.className = 'message-header';
                 
@@ -725,14 +758,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                         \${message.workflowStep ? \`<span class="workflow-indicator">Step \${message.workflowStep}\${message.totalSteps ? '/' + message.totalSteps : ''}</span>\` : ''}
                     </div>
                 \`;
-
+                
                 const content = document.createElement('div');
                 content.className = 'message-content';
                 content.textContent = message.content;
-
+                
                 messageDiv.appendChild(header);
                 messageDiv.appendChild(content);
-
+                
                 // Add input form if required
                 if (message.requiresInput && message.inputFields) {
                     const inputForm = createInputForm(message.inputFields, index);
@@ -779,10 +812,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                     \`;
                     messageDiv.appendChild(fsActions);
                 }
-
+                
                 container.appendChild(messageDiv);
             });
-
+            
             // Scroll to bottom
             container.scrollTop = container.scrollHeight;
         }
@@ -806,7 +839,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                                 \${field.value ? \`value="\${field.value}"\` : ''}>\`
                     }
                     <div class="description">\${field.description}</div>
-                </div>
+                        </div>
             \`).join('');
             
             form.innerHTML = \`
@@ -814,9 +847,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 <div class="input-actions">
                     <button class="btn btn-primary" onclick="submitInputs(\${messageIndex})">Submit</button>
                     <button class="btn btn-secondary" onclick="cancelInputs(\${messageIndex})">Cancel</button>
-                </div>
-            \`;
-            
+                    </div>
+                \`;
+
             return form;
         }
 
@@ -843,10 +876,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             if (isValid) {
                 sendInput(inputs);
             } else {
-                vscode.postMessage({
-                    command: 'showInfo',
+                            vscode.postMessage({
+                                command: 'showInfo',
                     message: 'Please fill in all required fields'
-                });
+                            });
             }
         }
 

@@ -4,6 +4,10 @@
   "description": "Local-first AI development platform with intelligent code assistance, project management, and real-time monitoring",
   "version": "1.0.0",
   "publisher": "samay-team",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/samay-team/samay-vscode-extension.git"
+  },
   "engines": {
     "vscode": "^1.74.0"
   },
@@ -234,6 +238,21 @@
           "type": "string",
           "default": "http://localhost:8000",
           "description": "URL for ChromaDB service"
+        },
+        "samay.apiKey": {
+          "type": "string",
+          "default": "REMOVED-API-KEY-xxxxxxxxxxxxxxxx",
+          "description": "API key for embeddings service authentication"
+        },
+        "samay.llmApiKey": {
+          "type": "string",
+          "default": "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled",
+          "description": "LLM model name/API key for local LLM service"
+        },
+        "samay.openaiApiKey": {
+          "type": "string",
+          "default": "",
+          "description": "OpenAI API key (optional, falls back to local LLM if not provided)"
         },
         "samay.enableRealTimeMonitoring": {
           "type": "boolean",

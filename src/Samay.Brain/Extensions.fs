@@ -1,6 +1,6 @@
 namespace Samay.Brain
 
-/// Extensions module stub for buildability
+/// Extensions module with utility functions for async operations
 module Extensions =
     // Add extension methods or helpers here as needed
     let inline mapAsync (f: 'a -> Async<'b>) (xs: seq<'a>) : Async<'b list> =

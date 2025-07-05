@@ -82,7 +82,18 @@ type RuleEngine<'TContext>() =
             evalResult
             
         | false, _ ->
-            failwith $"Rule with ID {ruleId} not found"
+            // Return a proper error result instead of throwing an exception
+            let errorResult = {
+                RuleId = ruleId
+                RuleName = "Unknown Rule"
+                IsSuccess = false
+                Message = Some $"Rule with ID {ruleId} not found"
+                Severity = RuleSeverity.Error
+                Timestamp = DateTimeOffset.UtcNow
+                Context = Some (box context)
+            }
+            evaluationHistory.Enqueue(errorResult)
+            errorResult
     
     /// Evaluates all rules against a context
     member this.EvaluateAll(context: 'TContext) : RuleEvaluationResult list =

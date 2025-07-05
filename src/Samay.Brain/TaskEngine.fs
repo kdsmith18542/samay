@@ -93,14 +93,25 @@ type TaskEngine() =
             for dep in deps do
                 let rec waitForDependency () = async {
                     match taskStatus.TryGetValue(dep.TaskId) with
-                    | true, Completed _ -> return ()
-                    | true, Failed error -> return failwith $"Dependency {dep.TaskId} failed with error: {error}"
-                    | true, Cancelled -> return failwith $"Dependency {dep.TaskId} was cancelled"
+                    | true, Completed _ -> return Ok()
+                    | true, Failed error -> 
+                        // Return error instead of throwing exception
+                        return Error $"Dependency {dep.TaskId} failed with error: {error}"
+                    | true, Cancelled -> 
+                        // Return error instead of throwing exception
+                        return Error $"Dependency {dep.TaskId} was cancelled"
                     | _ ->
                         do! Async.Sleep(100)
                         return! waitForDependency ()
                 }
-                do! waitForDependency ()
+                let! dependencyResult = waitForDependency ()
+                match dependencyResult with
+                | Error error ->
+                    // Handle dependency failure by failing the task
+                    taskStatus.[task.Metadata.Id] <- TaskStatus.Failed error
+                    eventChannel.Add(TaskFailed(task.Metadata.Id, DateTimeOffset.UtcNow, error))
+                    return ()
+                | Ok _ -> ()
             
             // Execute the task
             let taskContext = {

@@ -8,6 +8,27 @@ open Samay.Brain.Database
 
 module FailurePredictor =
 
+    type FailureRisk = {
+        PatternName: string
+        RiskLevel: RiskLevel
+        Occurrences: int
+        Suggestions: string list
+    }
+
+    type FailurePattern = {
+        FailureReason: string
+        Frequency: int
+        CommonCodePatterns: string list
+        PreventionStrategies: string list
+    }
+
+    type FailurePrediction = {
+        FailureProbability: float
+        IdentifiedRisks: FailureRisk list
+        RecommendedActions: string list
+        HistoricalContext: FailurePattern list
+    }
+
     /// Common failure patterns in code
     let commonFailurePatterns = [
         ("null_reference", Regex(@"\.(?!.*\?\.).*", RegexOptions.IgnoreCase))
@@ -39,9 +60,9 @@ module FailurePredictor =
                     PatternName = patternName
                     RiskLevel = 
                         match patternName with
-                        | "sql_injection" | "resource_leak" -> HighRisk
-                        | "null_reference" | "array_bounds" -> MediumRisk
-                        | _ -> LowRisk
+                        | "sql_injection" | "resource_leak" -> RiskLevel.HighRisk
+                        | "null_reference" | "array_bounds" -> RiskLevel.MediumRisk
+                        | _ -> RiskLevel.LowRisk
                     Occurrences = matches.Count
                     Suggestions = getFailureSuggestions patternName
                 }
@@ -49,10 +70,9 @@ module FailurePredictor =
 
     /// Identify patterns that lead to failures based on historical data
     let identifyFailurePatterns (config: AppConfig) =
-        let dbConfig = { Database.DbConfig.ConnectionString = config.DbConnectionString }
-        let failedAttempts = Database.FailedAttempts.queryFailedAttempts dbConfig ""
+        let failedAttempts = Database.getAllFailedAttempts config
         failedAttempts
-        |> List.groupBy (fun f -> f.ReasonForFailure)
+        |> List.groupBy (fun f -> match f.ReasonForFailure with Some r -> r | None -> "Unknown")
         |> List.map (fun (reason, group) -> {
             FailureReason = reason
             Frequency = List.length group
@@ -70,19 +90,16 @@ module FailurePredictor =
             codeAnalysis
             |> List.sumBy (fun analysis -> 
                 match analysis.RiskLevel with
-                | HighRisk -> analysis.Occurrences * 3
-                | MediumRisk -> analysis.Occurrences * 2
-                | LowRisk -> analysis.Occurrences * 1)
+                | RiskLevel.HighRisk -> analysis.Occurrences * 3
+                | RiskLevel.MediumRisk -> analysis.Occurrences * 2
+                | RiskLevel.LowRisk -> analysis.Occurrences * 1)
         
         let maxRiskScore = 100.0
         let probability = min 1.0 (float riskScore / maxRiskScore)
-        let riskLevel = if probability > 0.7 then HighRisk elif probability > 0.4 then MediumRisk else LowRisk
+        let riskLevel = if probability > 0.7 then RiskLevel.HighRisk elif probability > 0.4 then RiskLevel.MediumRisk else RiskLevel.LowRisk
         
         {
             FailureProbability = probability
-            RiskLevel = riskLevel
-            PotentialIssues = codeAnalysis |> List.map (fun a -> a.PatternName)
-            PreventionRecommendations = codeAnalysis |> List.collect (fun a -> a.Suggestions)
             IdentifiedRisks = codeAnalysis
             RecommendedActions = codeAnalysis |> List.collect (fun a -> a.Suggestions)
             HistoricalContext = historicalFailures |> List.take 3
@@ -112,34 +129,3 @@ module FailurePredictor =
                 CodeReview = "Standard review process"
                 Testing = "Standard testing coverage"
             }
-
-// Define types for failure prediction
-type RiskLevel = HighRisk | MediumRisk | LowRisk
-
-    type FailureRisk = {
-        PatternName: string
-        RiskLevel: RiskLevel
-        Occurrences: int
-        Suggestions: string list
-    }
-
-    type FailurePattern = {
-        FailureReason: string
-        Frequency: int
-        CommonCodePatterns: string list
-        PreventionStrategies: string list
-    }
-
-    type FailurePrediction = {
-        FailureProbability: float
-        IdentifiedRisks: FailureRisk list
-        RecommendedActions: string list
-        HistoricalContext: FailurePattern list
-    }
-
-    type PreventionRecommendation = {
-        Priority: string
-        Recommendations: string list
-        CodeReview: string
-        Testing: string
-    }

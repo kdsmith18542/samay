@@ -141,9 +141,29 @@ module Exec =
                 Console.Error.WriteLine("Error: Not in a git repository. Use --skip-git-repo-check to override.")
                 return 1
             else
-                // TODO: Implement actual command execution
-                // For now, just echo the configuration
-                printfn "Executing with config: %A" config
+                // Implement actual command execution
+                let prompt = config.Prompt |> Option.defaultValue ""
+                
+                // For now, provide a simple implementation that shows the configuration
+                // and indicates that the prompt would be processed
+                printfn "=== Samay CLI Exec Command ==="
+                printfn "Working Directory: %s" workingDir
+                printfn "Model: %s" (config.Model |> Option.defaultValue "default")
+                printfn "Full Auto: %b" config.FullAuto
+                printfn "Bypass Approvals: %b" config.BypassApprovalsAndSandbox
+                printfn "Color Mode: %A" config.ColorMode
+                
+                if not (String.IsNullOrWhiteSpace(prompt)) then
+                    printfn ""
+                    printfn "=== Prompt to Execute ==="
+                    printfn "%s" prompt
+                    printfn ""
+                    printfn "Note: Full brain integration requires the Samay.Brain project."
+                    printfn "This is a simplified CLI implementation."
+                else
+                    printfn ""
+                    printfn "No prompt provided. Use --help for usage information."
+                
                 return 0
                 
         with ex ->

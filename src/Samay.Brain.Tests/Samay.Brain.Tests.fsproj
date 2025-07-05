@@ -8,11 +8,8 @@
 
   <ItemGroup>
     <Compile Include="Tests.fs" />
-    <!-- Temporarily commented out until fixed -->
-    <!--
     <Compile Include="SecurityTests.fs" />
     <Compile Include="IntegrationTests.fs" />
-    -->
   </ItemGroup>
 
   <ItemGroup>

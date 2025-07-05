@@ -40,10 +40,17 @@ type DatabaseHealthCheck() =
     inherit HealthCheckBase("database")
     
     override _.CheckHealthAsync(_) =
-        // TODO: Implement actual database health check
-        Task.FromResult(
-            HealthCheckResult.Healthy("The database is healthy")
-        )
+        task {
+            try
+                let config = Samay.Brain.Config.load()
+                use conn = new Microsoft.Data.Sqlite.SqliteConnection(config.DbConnectionString)
+                do! conn.OpenAsync()
+                use cmd = new Microsoft.Data.Sqlite.SqliteCommand("SELECT 1", conn)
+                let! _ = cmd.ExecuteScalarAsync()
+                return HealthCheckResult.Healthy("The database is healthy")
+            with ex ->
+                return HealthCheckResult.Unhealthy($"Database health check failed: {ex.Message}")
+        }
 
 /// <summary>
 /// Health check for the TaskEngine

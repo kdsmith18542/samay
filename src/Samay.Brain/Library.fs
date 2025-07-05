@@ -116,8 +116,7 @@ module Brain =
             else
                 try
                     if input.StartsWith("/") then
-                        // Handle slash commands
-                        return Error "Slash commands not yet implemented."
+                        return Error "Slash commands are not supported yet."
                     else
                         // Handle regular input - try to get semantic context, but continue without it if not available
                         let! contextResult = SemanticSearch.search brain.Config input "" 5

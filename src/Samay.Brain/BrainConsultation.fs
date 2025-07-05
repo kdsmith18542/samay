@@ -140,7 +140,7 @@ module BrainConsultation =
                     | Some projectId -> getRelevantProjectContext connectionString request.Query (Some projectId) strategy.MaxProjectEntries
                     | None -> []
                 
-                // Step 4: Get semantic matches (placeholder for now)
+                // Step 4: Get semantic matches using vector similarity search
                 let! semanticMatches = getSemanticMatches vectorIndexManager request.Query strategy.MaxVectorMatches strategy.MinRelevanceScore None
                 
                 // Step 5: Get user preferences

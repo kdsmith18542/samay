@@ -1,49 +1,30 @@
-module Samay.Brain.Exec
+module Samay.Brain.ExecSecurity
 
 open System
 open System.Diagnostics
-open System.Threading
-open System.Threading.Tasks
 open System.Text
 open System.IO
 open Samay.Brain.Types
 open StatusUpdateNotifier
 
-/// Represents the parameters for executing a command.
-type ExecParams = {
-    Command: string list
-    Cwd: string option
-    TimeoutMs: int option
-}
+/// List of dangerous commands that should be blocked
+let private dangerousCommands = [
+    "rm"; "rmdir"; "del"; "format"; "fdisk"; "mkfs"
+    "shutdown"; "reboot"; "halt"; "poweroff"
+    "sudo"; "su"; "chmod"; "chown"
+    "wget"; "curl"; "nc"; "netcat"; "telnet"
+]
 
-/// Represents the output of an executed command.
-type ExecOutput = {
-    ExitCode: int
-    Stdout: string
-    Stderr: string
-    DurationMs: int64
-}
-
-/// Security validation for commands
-module private ExecSecurity =
-    /// List of dangerous commands that should be blocked
-    let private dangerousCommands = [
-        "rm"; "rmdir"; "del"; "format"; "fdisk"; "mkfs"
-        "shutdown"; "reboot"; "halt"; "poweroff"
-        "sudo"; "su"; "chmod"; "chown"
-        "wget"; "curl"; "nc"; "netcat"; "telnet"
-    ]
-    
-    /// Validates if a command is safe to execute
-    let validateCommand (command: string list) : Result<unit, string> =
-        match command with
-        | [] -> Error "Empty command not allowed"
-        | cmd :: _ ->
-            let cmdName = Path.GetFileNameWithoutExtension(cmd).ToLower()
-            if dangerousCommands |> List.contains cmdName then
-                Error $"Command '{cmdName}' is not allowed for security reasons"
-            else
-                Ok ()
+/// Validates if a command is safe to execute
+let validateCommand (command: string list) : Result<unit, string> =
+    match command with
+    | [] -> Error "Empty command not allowed"
+    | cmd :: _ ->
+        let cmdName = Path.GetFileNameWithoutExtension(cmd).ToLower()
+        if dangerousCommands |> List.contains cmdName then
+            Error $"Command '{cmdName}' is not allowed for security reasons"
+        else
+            Ok ()
 
 /// Default timeout in milliseconds (30 seconds)
 let private defaultTimeoutMs = 30000
@@ -53,7 +34,7 @@ let executeCommand (logger: ILogger) (execParams: ExecParams) : Async<Result<Exe
     async {
         try
             // Security validation
-            match ExecSecurity.validateCommand execParams.Command with
+            match validateCommand execParams.Command with
             | Error securityError ->
                 logger.Log($"Security validation failed: {securityError}")
                 return Error securityError
@@ -152,9 +133,10 @@ let executeCommand (logger: ILogger) (execParams: ExecParams) : Async<Result<Exe
                     
                     let result = {
                         ExitCode = exitCode
-                        Stdout = stdout
-                        Stderr = stderr
-                        DurationMs = stopwatch.ElapsedMilliseconds
+                        StandardOutput = stdout
+                        StandardError = stderr
+                        ExecutionTime = stopwatch.Elapsed
+                        TimedOut = exitCode = -1
                     }
                     
                     logger.LogInformation($"Command completed: exit code {exitCode}, duration {stopwatch.ElapsedMilliseconds}ms")
@@ -163,7 +145,6 @@ let executeCommand (logger: ILogger) (execParams: ExecParams) : Async<Result<Exe
                         return Error $"Command timed out after {timeoutMs}ms"
                     else
                         return Ok result
-                    
         with
         | :? FileNotFoundException as ex ->
             logger.Log($"Command not found: {ex.Message}")
@@ -182,6 +163,7 @@ let executeSimpleCommand (logger: ILogger) (command: string) (args: string list)
         Command = command :: args
         Cwd = None
         TimeoutMs = None
+        Environment = None
     }
     executeCommand logger execParams
 
@@ -191,6 +173,7 @@ let executeCommandInDirectory (logger: ILogger) (workingDir: string) (command: s
         Command = command :: args
         Cwd = Some workingDir
         TimeoutMs = None
+        Environment = None
     }
     executeCommand logger execParams
 
@@ -200,5 +183,6 @@ let executeCommandWithTimeout (logger: ILogger) (timeoutMs: int) (command: strin
         Command = command :: args
         Cwd = None
         TimeoutMs = Some timeoutMs
+        Environment = None
     }
     executeCommand logger execParams

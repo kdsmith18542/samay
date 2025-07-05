@@ -49,3 +49,10 @@ type ITaskClient =
     /// </summary>
     /// <param name="taskEvent">The task event</param>
     abstract member TaskEvent : taskEvent:Samay.API.Models.TaskEvent -> System.Threading.Tasks.Task
+    
+    /// <summary>
+    /// Generic method for sending custom messages to clients
+    /// </summary>
+    /// <param name="method">The method name</param>
+    /// <param name="args">The arguments</param>
+    abstract member SendAsync : method:string * [<System.ParamArray>] args:obj array -> System.Threading.Tasks.Task

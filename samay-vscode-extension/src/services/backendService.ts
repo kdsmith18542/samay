@@ -83,7 +83,7 @@ export class SamayBackendService {
     constructor() {
         this.config = vscode.workspace.getConfiguration('samay');
         this.axiosInstance = axios.create({
-            timeout: 30000,
+            timeout: 60000, // Increased to 60s for complex requests
             headers: {
                 'Content-Type': 'application/json'
             }
@@ -106,6 +106,18 @@ export class SamayBackendService {
         return this.config.get('chromaUrl') || 'http://localhost:8000';
     }
 
+    private getApiKey(): string {
+        return this.config.get('apiKey') || 'REMOVED-API-KEY-xxxxxxxxxxxxxxxx';
+    }
+
+    private getLlmApiKey(): string {
+        return this.config.get('llmApiKey') || 'llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled';
+    }
+
+    private getOpenaiApiKey(): string {
+        return this.config.get('openaiApiKey') || '';
+    }
+
     private async makeRequest<T>(endpoint: string, data?: any): Promise<T> {
         try {
             const url = `${this.getBackendUrl()}${endpoint}`;
@@ -126,10 +138,21 @@ export class SamayBackendService {
     async testServices(): Promise<ServiceHealthResponse> {
         const startTime = Date.now();
         
-        const testService = async (name: string, url: string, endpoint: string) => {
+        const testService = async (name: string, url: string, endpoint: string, useAuth: boolean = false) => {
             try {
                 const serviceStart = Date.now();
-                await axios.get(`${url}${endpoint}`, { timeout: 5000 });
+                const config: any = { timeout: 5000 };
+                
+                if (useAuth) {
+                    // Use HTTP Basic Authentication for embeddings service
+                    const apiKey = this.getApiKey();
+                    const authValue = Buffer.from(`api:${apiKey}`).toString('base64');
+                    config.headers = {
+                        'Authorization': `Basic ${authValue}`
+                    };
+                }
+                
+                await axios.get(`${url}${endpoint}`, config);
                 const latency = Date.now() - serviceStart;
                 return { healthy: true, url, latency };
             } catch (error) {
@@ -140,7 +163,7 @@ export class SamayBackendService {
 
         const [llm, embeddings, chroma, backend] = await Promise.all([
             testService('LLM', this.getLlmUrl(), '/health'),
-            testService('Embeddings', this.getEmbeddingsUrl(), '/health'),
+            testService('Embeddings', this.getEmbeddingsUrl(), '/health', true), // Use auth for embeddings
             testService('ChromaDB', this.getChromaUrl(), '/api/v2/heartbeat'),
             testService('Backend', this.getBackendUrl(), '/api/health')
         ]);
@@ -318,7 +341,11 @@ export class SamayBackendService {
             });
             console.log('sendChatMessage response:', response);
             // Extract reply from actions array, message, or response
-            const reply = response.actions?.[0]?.message || response.message || response.response;
+            const reply =
+                response.actions?.[0]?.message ||
+                response.actions?.[0]?.payload?.message ||
+                response.message ||
+                response.response;
             return {
                 success: !!reply,
                 message: reply,
@@ -349,17 +376,18 @@ export class SamayBackendService {
 
     async updateIssue(issueId: string, updates: any): Promise<{ success: boolean; error?: string }> {
         try {
-            await this.makeRequest(`/api/issues/${issueId}`, {
-                method: 'PUT',
-                body: JSON.stringify(updates),
-                headers: {
-                    'Content-Type': 'application/json'
-                }
-            });
-            return { success: true };
+            const response = await this.axiosInstance.put(`${this.getBackendUrl()}/api/issues/${issueId}`, updates);
+            console.log('updateIssue response:', response.data);
+            return { 
+                success: response.data.success || true,
+                error: response.data.error
+            };
         } catch (error: any) {
             console.error('Failed to update issue:', error);
-            return { success: false, error: error.message };
+            return { 
+                success: false, 
+                error: error.response?.data?.error || error.message 
+            };
         }
     }
 

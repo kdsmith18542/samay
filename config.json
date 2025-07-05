@@ -1,10 +1,10 @@
 {
-  "DbFilePath": "/home/samay/samay/samay_brain.sqlite",
+  "DbFilePath": "samay_brain.sqlite",
   "ChromaDbUrl": "http://localhost:8000",
-  "EmbeddingServiceUrl": "http://localhost:8003/embed",
+  "EmbeddingServiceUrl": "http://localhost:8003",
   "LocalLlmUrl": "http://localhost:8080/v1",
   "LocalLlmApiKey": "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled",
   "GitLabApiUrl": "https://gitlab.com/api/v4",
   "GitLabApiToken": "",
-  "DbConnectionString": "Data Source=/home/samay/samay/samay_brain.sqlite"
+  "DbConnectionString": "Data Source=samay_brain.sqlite"
 }

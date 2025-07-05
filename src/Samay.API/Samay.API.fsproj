@@ -21,10 +21,9 @@
     <Compile Include="Services/HealthChecks.fs" />
     <Compile Include="Services/StatusBridgeServiceSimple.fs" />
     <Compile Include="Services/StatusInitializationServiceSimple.fs" />
-    <!-- Temporarily disabled complex status services
     <Compile Include="Services/StatusBridgeService.fs" />
     <Compile Include="Services/StatusInitializationService.fs" />
-    -->
+    <Compile Include="JsonConverters.fs" />
     <Compile Include="DependencyInjection.fs" />
     <Compile Include="Startup.fs" />
     <Compile Include="Services/TaskEngineService.fs" />

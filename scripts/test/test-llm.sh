@@ -3,6 +3,8 @@
 
 # Configuration
 LLM_ENDPOINT="http://localhost:8080/v1/chat/completions"
+API_KEY="llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled"
+MODEL_NAME="llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled"
 LOG_FILE="$SAMAY_HOME/logs/llm-test-$(date +%Y%m%d).log"
 
 # Create logs directory if it doesn't exist
@@ -25,8 +27,9 @@ test_llm() {
     
     curl -s -X POST "$LLM_ENDPOINT" \
         -H "Content-Type: application/json" \
+        -H "Authorization: Bearer $API_KEY" \
         -d '{
-            "model": "llama-2-7b-chat",
+            "model": "'"$MODEL_NAME"'",
             "messages": [
                 {
                     "role": "system",
@@ -38,7 +41,8 @@ test_llm() {
                 }
             ],
             "temperature": 0.7,
-            "max_tokens": 500
+            "max_tokens": 500,
+            "stream": false
         }' | jq .
     
     local exit_code=$?

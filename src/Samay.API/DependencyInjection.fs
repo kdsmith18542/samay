@@ -8,7 +8,10 @@ open Microsoft.AspNetCore.SignalR
 open Microsoft.AspNetCore.Mvc
 open Microsoft.AspNetCore.Mvc.Versioning
 open Microsoft.OpenApi.Models
+open System.Text.Json
+open System.Text.Json.Serialization
 open Microsoft.Extensions.Diagnostics.HealthChecks
+open Samay.API
 open Serilog
 open System
 open System.Collections.Generic
@@ -47,10 +50,18 @@ module DependencyInjection =
         let _ = services.AddSignalR()
         let _ = services.AddSingleton<TaskHub>()
 
-        // Controllers
+        // Controllers with basic JSON configuration
         let _ = services.AddControllers(fun options ->
             options.RespectBrowserAcceptHeader <- true
             options.ReturnHttpNotAcceptable <- true
+        )
+        let _ = services.Configure<Microsoft.AspNetCore.Mvc.JsonOptions>(fun (options: Microsoft.AspNetCore.Mvc.JsonOptions) ->
+            options.JsonSerializerOptions.PropertyNamingPolicy <- null
+            options.JsonSerializerOptions.WriteIndented <- true
+            options.JsonSerializerOptions.Converters.Add(FSharpDiscriminatedUnionConverter<Samay.Brain.Shared.ActionType>())
+            options.JsonSerializerOptions.Converters.Add(ActionConverter())
+            options.JsonSerializerOptions.Converters.Add(JsonResultConverter())
+            options.JsonSerializerOptions.PropertyNamingPolicy <- System.Text.Json.JsonNamingPolicy.CamelCase
         )
 
         // Authentication and Authorization
@@ -125,6 +136,10 @@ module DependencyInjection =
         let _ = services.AddResponseCaching()
         let _ = services.AddMemoryCache()
         
+        // Register AppConfig as a singleton
+        let appConfig = Samay.Brain.Config.load()
+        let _ = services.AddSingleton<Samay.Brain.Config.AppConfig>(appConfig)
+        
         services
     
     /// <summary>
@@ -146,3 +161,5 @@ module DependencyInjection =
                 let _ = logging.AddFilter("System", LogLevel.Warning)
                 ()
         ))
+        |> ignore
+        host

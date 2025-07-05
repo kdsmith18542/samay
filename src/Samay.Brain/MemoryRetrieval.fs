@@ -410,47 +410,112 @@ module MemoryRetrieval =
 
     /// Retrieves user preferences relevant to the current query
     let getRelevantUserPreferences (connectionString: string) (intent: QueryIntent) : UserPreference list =
-        async {
-            try
-                use connection = new SqliteConnection(connectionString)
-                connection.Open()
+        try
+            use connection = new SqliteConnection(connectionString)
+            connection.Open()
+            
+            // Enhanced preference retrieval based on query intent
+            let sql = """
+                SELECT PreferenceType, Value, Confidence, LastUpdated
+                FROM UserPreferences 
+                WHERE Confidence > 0.3
+                ORDER BY Confidence DESC, LastUpdated DESC
+                LIMIT 15
+            """
+            
+            use command = new SqliteCommand(sql, connection)
+            use reader = command.ExecuteReader()
+            let mutable preferences = []
+            
+            while reader.Read() do
+                let preferenceTypeStr = reader.GetString(0)
+                let value = reader.GetString(1)
+                let confidence = reader.GetDouble(2)
+                let lastUpdated = DateTime.Parse(reader.GetString(3))
                 
-                // Simple preference retrieval - in a real system, this would be more sophisticated
-                let sql = """
-                    SELECT PreferenceType, Value, Confidence, LastUpdated
-                    FROM UserPreferences 
-                    WHERE Confidence > 0.5
-                    ORDER BY LastUpdated DESC
-                    LIMIT 10
-                """
+                // Proper preference type mapping based on stored string
+                let preferenceType = 
+                    if preferenceTypeStr.StartsWith("coding_style_") then
+                        let aspect = preferenceTypeStr.Substring(13)
+                        CodingStyle(aspect)
+                    elif preferenceTypeStr.StartsWith("framework_") then
+                        let domain = preferenceTypeStr.Substring(10)
+                        FrameworkPreference(domain)
+                    elif preferenceTypeStr.StartsWith("response_format_") then
+                        let context = preferenceTypeStr.Substring(16)
+                        ResponseFormat(context)
+                    elif preferenceTypeStr.StartsWith("context_") then
+                        let queryType = preferenceTypeStr.Substring(8)
+                        ContextPreference(queryType)
+                    else
+                        ContextPreference("general")
                 
-                use command = new SqliteCommand(sql, connection)
-                use reader = command.ExecuteReader()
-                let mutable preferences = []
-                
-                while reader.Read() do
-                    // This is a simplified mapping - in reality, we'd need proper deserialization
-                    let preference = {
-                        PreferenceType = CodingStyle("general") // Placeholder
-                        Value = reader.GetString(0)
-                        Confidence = reader.GetDouble(1)
-                        LastUpdated = DateTime.Parse(reader.GetString(2))
-                    }
-                    preferences <- preference :: preferences
-                
-                let result = List.rev preferences
-                return result
-                
-            with
-            | ex -> 
-                printfn "Error retrieving user preferences: %s" ex.Message
-                return []
-        } |> Async.RunSynchronously
+                let preference = {
+                    PreferenceType = preferenceType
+                    Value = value
+                    Confidence = confidence
+                    LastUpdated = lastUpdated
+                }
+                preferences <- preference :: preferences
+            
+            let allPreferences = List.rev preferences
+            
+            // Filter preferences based on query intent for relevance
+            let relevantPreferences = 
+                match intent with
+                | CodeAnalysis(language, _) ->
+                    allPreferences |> List.filter (fun p ->
+                        match p.PreferenceType with
+                        | CodingStyle aspect -> 
+                            aspect = "general" || aspect = language.ToLower() || aspect = "formatting"
+                        | FrameworkPreference domain -> 
+                            domain = "general" || domain = language.ToLower()
+                        | _ -> true)
+                | CodeGeneration targetType ->
+                    allPreferences |> List.filter (fun p ->
+                        match p.PreferenceType with
+                        | CodingStyle aspect -> 
+                            aspect = "general" || aspect = "naming" || aspect = "structure"
+                        | ResponseFormat context -> 
+                            context = "general" || context = "code"
+                        | _ -> true)
+                | Debugging _ ->
+                    allPreferences |> List.filter (fun p ->
+                        match p.PreferenceType with
+                        | CodingStyle aspect -> 
+                            aspect = "general" || aspect = "error_handling"
+                        | _ -> true)
+                | _ -> allPreferences
+            
+            // Return top 10 most relevant preferences
+            relevantPreferences |> List.take (min 10 relevantPreferences.Length)
+            
+        with
+        | ex -> 
+            printfn "Error retrieving user preferences: %s" ex.Message
+            []
 
-    /// Calculates estimated token count for context (rough approximation)
+    /// Calculates estimated token count for context (improved approximation)
     let estimateTokenCount (text: string) : int =
-        // Rough approximation: ~4 characters per token for English text
-        text.Length / 4
+        if String.IsNullOrEmpty(text) then
+            0
+        else
+            // Improved token estimation based on content type
+            let words = text.Split([|' '; '\t'; '\n'; '\r'|], StringSplitOptions.RemoveEmptyEntries)
+            let wordCount = words.Length
+            
+            // Different estimation strategies based on content characteristics
+            let avgCharsPerWord = float text.Length / float (max 1 wordCount)
+            
+            if avgCharsPerWord > 8.0 then
+                // Code or technical content - more tokens per word
+                int (float wordCount * 2.0)
+            elif avgCharsPerWord > 6.0 then
+                // Mixed content
+                int (float wordCount * 1.5)
+            else
+                // Natural language - standard estimation
+                int (float wordCount * 1.2)
 
     /// Truncates context to fit within token limit
     let truncateContext (context: string) (maxTokens: int) : string =
@@ -460,14 +525,148 @@ module MemoryRetrieval =
         else
             context.Substring(0, maxChars - 3) + "..."
 
-    /// Assembles all context into a coherent summary
+    /// Gets recent chat history (last 2-3 exchanges) for immediate context
+    let getRecentChatHistory (connectionString: string) (maxExchanges: int) : ConversationEntry list =
+        try
+            use connection = new SqliteConnection(connectionString)
+            connection.Open()
+            
+            // Get recent interactions in chronological order
+            let sql = """
+                SELECT Id, Content, Timestamp, Role, QualityRating
+                FROM Interactions 
+                WHERE (Role = 'user' OR Role = 'assistant')
+                ORDER BY Timestamp DESC 
+                LIMIT @limit
+            """
+            
+            use command = new SqliteCommand(sql, connection)
+            command.Parameters.AddWithValue("@limit", maxExchanges * 2) |> ignore
+            
+            use reader = command.ExecuteReader()
+            let mutable entries = []
+            
+            while reader.Read() do
+                let entry = {
+                    Id = reader.GetInt32(0).ToString()
+                    Query = if reader.IsDBNull(1) then "" else reader.GetString(1)
+                    Response = ""  // Will be populated by pairing user/assistant messages
+                    Timestamp = DateTimeOffset.Parse(reader.GetString(2))
+                    EffectivenessScore = if reader.IsDBNull(4) then None else Some(float(reader.GetInt32(4)))
+                    Context = ""
+                }
+                let role = reader.GetString(3)
+                entries <- (entry, role) :: entries
+            
+            // Pair user/assistant messages and return in chronological order
+            let pairedEntries = 
+                entries 
+                |> List.rev
+                |> List.chunkBySize 2
+                |> List.choose (fun chunk ->
+                    match chunk with
+                    | [(userEntry, "user"); (assistantEntry, "assistant")] ->
+                        Some { userEntry with Response = assistantEntry.Query }
+                    | [(assistantEntry, "assistant"); (userEntry, "user")] ->
+                        Some { userEntry with Response = assistantEntry.Query }
+                    | _ -> None)
+                |> List.take maxExchanges
+            
+            pairedEntries
+            
+        with
+        | ex -> 
+            printfn "Error retrieving recent chat history: %s" ex.Message
+            []
+
+    /// Constructs hybrid context using truncated recent history + semantic search
+    let constructHybridContext 
+        (connectionString: string) 
+        (query: string) 
+        (maxRecentExchanges: int) 
+        (maxSemanticMatches: int) 
+        (maxTokens: int) : Async<string> =
+        async {
+            try
+                // 1. Get recent chat history (truncated)
+                let recentHistory = getRecentChatHistory connectionString maxRecentExchanges
+                
+                // 2. Get semantic matches from vector search
+                let config = {
+                    DbFilePath = "samay_brain.sqlite"
+                    DbConnectionString = connectionString
+                    ChromaDbUrl = "http://localhost:8000"
+                    EmbeddingServiceUrl = "http://localhost:8001/embed"
+                    LocalLlmUrl = "http://localhost:8080/v1"
+                    LocalLlmApiKey = None
+                    GitLabApiUrl = "https://gitlab.com/api/v4"
+                    GitLabApiToken = ""
+                }
+                let! semanticMatches = vectorSearch query config
+                let topSemanticMatches = semanticMatches |> List.take maxSemanticMatches
+                
+                // 3. Get user preferences
+                let intent = analyzeQueryIntent query
+                let userPreferences = getRelevantUserPreferences connectionString intent
+                
+                // 4. Construct context summary
+                let mutable contextParts = []
+                
+                // Add recent history
+                if not recentHistory.IsEmpty then
+                    let recentContext = 
+                        recentHistory
+                        |> List.map (fun entry -> $"Recent: Q: {entry.Query}\nA: {entry.Response}")
+                        |> String.concat "\n"
+                    contextParts <- recentContext :: contextParts
+                
+                // Add semantic matches
+                if not topSemanticMatches.IsEmpty then
+                    let semanticContext = 
+                        topSemanticMatches
+                        |> List.map (fun vectorMatch -> $"Relevant: {vectorMatch.Content} (similarity: {vectorMatch.Similarity:F2})")
+                        |> String.concat "\n"
+                    contextParts <- semanticContext :: contextParts
+                
+                // Add user preferences
+                if not userPreferences.IsEmpty then
+                    let preferenceContext = 
+                        userPreferences
+                        |> List.map (fun pref -> 
+                            match pref.PreferenceType with
+                            | CodingStyle aspect -> $"Preference: {aspect} -> {pref.Value}"
+                            | FrameworkPreference domain -> $"Framework: {domain} -> {pref.Value}"
+                            | ResponseFormat context -> $"Format: {context} -> {pref.Value}"
+                            | ContextPreference queryType -> $"Context: {queryType} -> {pref.Value}")
+                        |> String.concat "\n"
+                    contextParts <- preferenceContext :: contextParts
+                
+                // 5. Combine and truncate to fit token limit
+                let fullContext = contextParts |> List.rev |> String.concat "\n\n"
+                let estimatedTokens = estimateTokenCount fullContext
+                
+                if estimatedTokens <= maxTokens then
+                    return fullContext
+                else
+                    // Truncate intelligently - prioritize recent history and user preferences
+                    let maxChars = maxTokens * 4
+                    let truncatedContext = truncateContext fullContext maxTokens
+                    return truncatedContext
+                    
+            with
+            | ex -> 
+                printfn "Error constructing hybrid context: %s" ex.Message
+                return ""
+        }
+
+    /// Enhanced context assembly with hybrid approach
     let assembleContextSummary (enrichedContext: EnrichedContext) : string =
         let mutable summary = []
         
         // Add query intent
         summary <- $"Query Intent: {enrichedContext.Intent}" :: summary
         
-        // Add relevant history
+        // Add relevant history (truncated recent + semantic)
         if not enrichedContext.RelevantHistory.IsEmpty then
             summary <- "Recent Relevant Conversations:" :: summary
             for entry in enrichedContext.RelevantHistory do

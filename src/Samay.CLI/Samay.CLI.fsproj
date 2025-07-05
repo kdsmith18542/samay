@@ -7,9 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="../Samay.Brain/Samay.Brain.Shared.fs" />
     <Compile Include="Exec.fs" />
-    <Compile Include="../Samay.Brain/AdvancedLearning.fs" />
     <Compile Include="SimpleCLI.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
@@ -21,6 +19,7 @@
   <ItemGroup>
     <PackageReference Include="Argu" Version="6.2.4" />
     <PackageReference Include="FSharp.SystemTextJson" Version="1.4.36" />
+    <PackageReference Include="Microsoft.FSharpLu.Json" Version="0.11.7" />
   </ItemGroup>
 
 </Project>

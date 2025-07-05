@@ -63,8 +63,7 @@ module Database =
                 Description TEXT NOT NULL,
                 Status TEXT NOT NULL,
                 DateOpened TEXT NOT NULL,
-                ExternalUrl TEXT,
-                GeneratedPlan TEXT
+                ExternalUrl TEXT
             );
             
             CREATE TABLE IF NOT EXISTS ProjectIndexEntries (
@@ -132,6 +131,27 @@ module Database =
                 FailedCodeSnippet TEXT NOT NULL,
                 ReasonForFailure TEXT,
                 Timestamp TEXT NOT NULL
+            );
+            
+            CREATE TABLE IF NOT EXISTS WorkingMemory (
+                IssueId TEXT PRIMARY KEY,
+                Plan TEXT NOT NULL,
+                InitialCode TEXT NOT NULL,
+                Tests TEXT NOT NULL,
+                Timestamp TEXT NOT NULL
+            );
+            
+            CREATE TABLE IF NOT EXISTS Projects (
+                Id TEXT PRIMARY KEY,
+                Name TEXT NOT NULL,
+                Description TEXT NOT NULL,
+                Language TEXT NOT NULL,
+                RootPath TEXT NOT NULL,
+                Framework TEXT NOT NULL,
+                Status TEXT NOT NULL,
+                CreatedAt TEXT NOT NULL,
+                LastModified TEXT NOT NULL,
+                Metadata TEXT NOT NULL
             );
             
             CREATE INDEX IF NOT EXISTS idx_interactions_project ON Interactions(ProjectId);
@@ -295,20 +315,46 @@ module Database =
         | ex ->
             printfn $"Failed to save project file: {ex.Message}"
     
-    /// Placeholder functions for compatibility
+    /// Update interaction rating with validation and error handling
     let updateInteractionRating (config: AppConfig) (interactionId: string) (rating: int) =
-        let sql = "UPDATE Interactions SET QualityRating = @rating WHERE Id = @id"
-        let parameters = [("@rating", box rating); ("@id", box interactionId)]
-        try
-            executeNonQuery config.DbConnectionString sql parameters
-            printfn $"Updated interaction {interactionId} rating to {rating}"
-        with
-        | ex ->
-            printfn $"Failed to update interaction rating: {ex.Message}"
+        // Validate rating range
+        if rating < 1 || rating > 5 then
+            printfn $"Invalid rating {rating} for interaction {interactionId}. Rating must be between 1 and 5."
+            ()
+        else
+            let sql = "UPDATE Interactions SET QualityRating = @rating WHERE Id = @id"
+            let parameters = [("@rating", box rating); ("@id", box interactionId)]
+            try
+                executeNonQuery config.DbConnectionString sql parameters
+                printfn $"Updated interaction {interactionId} rating to {rating}"
+                ()
+            with
+            | ex ->
+                printfn $"Failed to update interaction rating: {ex.Message}"
+                ()
     
     let saveToCache (config: AppConfig) (key: string) (value: string) =
-        // Simple cache implementation - could be enhanced with a dedicated cache table
-        printfn $"Cache save: {key} -> {value.Substring(0, min 50 value.Length)}..." 
+        // Implement cache using a dedicated cache table
+        let sql = """
+            INSERT OR REPLACE INTO Cache (CacheKey, CacheValue, CreatedAt, LastAccessed)
+            VALUES (@key, @value, @createdAt, @lastAccessed)
+        """
+        let now = DateTimeOffset.UtcNow.ToString("O")
+        let parameters = [
+            ("@key", box key)
+            ("@value", box value)
+            ("@createdAt", box now)
+            ("@lastAccessed", box now)
+        ]
+        
+        try
+            executeNonQuery config.DbConnectionString sql parameters |> ignore
+            printfn $"Cache saved: {key} -> {value.Substring(0, min 50 value.Length)}..."
+            ()
+        with
+        | ex ->
+            printfn $"Failed to save to cache: {ex.Message}"
+            ()
     
     /// Save user preference to database
     let saveUserPreference (config: AppConfig) (userId: string) (preference: UserPreference) =
@@ -334,7 +380,7 @@ module Database =
         ]
         
         try
-            executeNonQuery config.DbConnectionString sql parameters
+            executeNonQuery config.DbConnectionString sql parameters |> ignore
             printfn $"Saved user preference for {userId}: {preferenceTypeStr} -> {preference.Value}"
         with
         | ex ->
@@ -393,7 +439,7 @@ module Database =
         ]
         
         try
-            executeNonQuery config.DbConnectionString sql parameters
+            executeNonQuery config.DbConnectionString sql parameters |> ignore
             printfn $"Saved verified workflow for issue {workflow.SolvedIssueId}"
         with
         | ex ->
@@ -406,6 +452,7 @@ module Database =
         
         query config.DbConnectionString sql parameters (fun reader ->
             {
+                Id = reader.GetInt32(0)
                 SolvedIssueId = reader.GetString(1)
                 OriginalIssueTitle = reader.GetString(2)
                 OriginalIssueDescription = reader.GetString(3)
@@ -413,16 +460,20 @@ module Database =
                 InitialCodeAttempt = reader.GetString(5)
                 GeneratedTests = reader.GetString(6)
                 FinalCorrectCode = reader.GetString(7)
+                Plan = reader.GetString(4) // backward compatibility
+                InitialCode = reader.GetString(5) // backward compatibility
+                Tests = reader.GetString(6) // backward compatibility
                 Timestamp = DateTimeOffset.Parse(reader.GetString(8))
             })
 
-    /// Get all verified workflows
-    let getAllVerifiedWorkflows (config: AppConfig) =
-        let sql = "SELECT * FROM VerifiedWorkflows ORDER BY Timestamp DESC"
+    /// Get all verified workflows from the database
+    let getAllVerifiedWorkflows (config: AppConfig) : VerifiedWorkflow list =
+        let sql = "SELECT Id, SolvedIssueId, OriginalIssueTitle, OriginalIssueDescription, GeneratedPlan, InitialCodeAttempt, GeneratedTests, FinalCorrectCode, Timestamp FROM VerifiedWorkflows ORDER BY Timestamp DESC"
         let parameters = []
         
         query config.DbConnectionString sql parameters (fun reader ->
             {
+                Id = reader.GetInt32(0)
                 SolvedIssueId = reader.GetString(1)
                 OriginalIssueTitle = reader.GetString(2)
                 OriginalIssueDescription = reader.GetString(3)
@@ -431,11 +482,14 @@ module Database =
                 GeneratedTests = reader.GetString(6)
                 FinalCorrectCode = reader.GetString(7)
                 Timestamp = DateTimeOffset.Parse(reader.GetString(8))
+                Plan = reader.GetString(4) // Use GeneratedPlan for backward compatibility
+                InitialCode = reader.GetString(5) // Use InitialCodeAttempt for backward compatibility
+                Tests = reader.GetString(6) // Use GeneratedTests for backward compatibility
             })
     
-    /// Get tracked issues for a project
+    /// Get tracked issues for a project (limited for performance)
     let getTrackedIssues (config: AppConfig) (projectId: string) =
-        let sql = "SELECT Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl, GeneratedPlan FROM TrackedIssues WHERE ProjectId = @projectId ORDER BY DateOpened DESC"
+        let sql = "SELECT Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl FROM TrackedIssues WHERE ProjectId = @projectId ORDER BY DateOpened DESC LIMIT 10"
         let parameters = [("@projectId", box projectId)]
         
         query config.DbConnectionString sql parameters (fun reader ->
@@ -446,15 +500,14 @@ module Database =
                 Description = reader.GetString(3)
                 Status = reader.GetString(4)
                 DateOpened = DateTimeOffset.Parse(reader.GetString(5))
-                ExternalUrl = reader.GetString(6)
-                GeneratedPlan = if reader.IsDBNull(7) then None else Some(reader.GetString(7))
+                ExternalUrl = if reader.IsDBNull(6) then "" else reader.GetString(6)
             })
     
     /// Save a tracked issue
     let saveTrackedIssue (config: AppConfig) (issue: TrackedIssue) =
         let sql = """
-            INSERT INTO TrackedIssues (Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl, GeneratedPlan)
-            VALUES (@id, @projectId, @title, @description, @status, @dateOpened, @externalUrl, @generatedPlan)
+            INSERT INTO TrackedIssues (Id, ProjectId, Title, Description, Status, DateOpened, ExternalUrl)
+            VALUES (@id, @projectId, @title, @description, @status, @dateOpened, @externalUrl)
         """
         let parameters = [
             ("@id", box issue.Id)
@@ -464,11 +517,10 @@ module Database =
             ("@status", box issue.Status)
             ("@dateOpened", box (issue.DateOpened.ToString("O")))
             ("@externalUrl", box issue.ExternalUrl)
-            ("@generatedPlan", box (match issue.GeneratedPlan with | Some plan -> plan | None -> null))
         ]
         
         try
-            executeNonQuery config.DbConnectionString sql parameters
+            executeNonQuery config.DbConnectionString sql parameters |> ignore
             printfn $"Saved tracked issue {issue.Id}"
         with
         | ex ->
@@ -480,54 +532,212 @@ module Database =
         let parameters = [("@status", box status); ("@id", box issueId)]
         
         try
-            executeNonQuery config.DbConnectionString sql parameters
+            executeNonQuery config.DbConnectionString sql parameters |> ignore
             printfn $"Updated tracked issue {issueId} status to {status}"
         with
         | ex ->
             printfn $"Failed to update tracked issue status: {ex.Message}"
     
-    /// Update tracked issue generated plan
-    let updateTrackedIssuePlan (config: AppConfig) (issueId: string) (plan: string) =
-        let sql = "UPDATE TrackedIssues SET GeneratedPlan = @plan WHERE Id = @id"
-        let parameters = [("@plan", box plan); ("@id", box issueId)]
+    /// Save a project to the database
+    let saveProject (config: AppConfig) (project: Project) =
+        let sql = """
+            INSERT INTO Projects (Id, Name, Description, Language, RootPath, Framework, Status, CreatedAt, LastModified, Metadata)
+            VALUES (@id, @name, @description, @language, @rootPath, @framework, @status, @createdAt, @lastModified, @metadata)
+        """
+        let parameters = [
+            ("@id", box project.Id)
+            ("@name", box project.Name)
+            ("@description", box project.Description)
+            ("@language", box project.Language)
+            ("@rootPath", box project.RootPath)
+            ("@framework", box project.Framework)
+            ("@status", box project.Status)
+            ("@createdAt", box (project.CreatedAt.ToString("O")))
+            ("@lastModified", box (project.LastModified.ToString("O")))
+            ("@metadata", box (JsonSerializer.Serialize(project.Metadata)))
+        ]
+        try
+            executeNonQuery config.DbConnectionString sql parameters |> ignore
+            printfn $"Saved project {project.Id}: {project.Name}"
+        with
+        | ex ->
+            printfn $"Failed to save project: {ex.Message}"
+
+    /// List all projects from the database
+    let listProjects (config: AppConfig) =
+        let sql = "SELECT Id, Name, Description, Language, RootPath, Framework, Status, CreatedAt, LastModified, Metadata FROM Projects ORDER BY LastModified DESC"
+        let parameters = []
+        query config.DbConnectionString sql parameters (fun reader ->
+            {
+                Id = reader.GetString(0)
+                Name = reader.GetString(1)
+                Description = reader.GetString(2)
+                Language = reader.GetString(3)
+                RootPath = reader.GetString(4)
+                Framework = reader.GetString(5)
+                Status = reader.GetString(6)
+                CreatedAt = DateTimeOffset.Parse(reader.GetString(7))
+                LastModified = DateTimeOffset.Parse(reader.GetString(8))
+                Metadata = 
+                    try
+                        JsonSerializer.Deserialize<Map<string, obj>>(reader.GetString(9))
+                    with _ -> Map.empty
+            })
+
+    /// Get a specific project by ID
+    let getProject (config: AppConfig) (projectId: string) =
+        let sql = "SELECT Id, Name, Description, Language, RootPath, Framework, Status, CreatedAt, LastModified, Metadata FROM Projects WHERE Id = @projectId"
+        let parameters = [("@projectId", box projectId)]
+        let results = query config.DbConnectionString sql parameters (fun reader ->
+            {
+                Id = reader.GetString(0)
+                Name = reader.GetString(1)
+                Description = reader.GetString(2)
+                Language = reader.GetString(3)
+                RootPath = reader.GetString(4)
+                Framework = reader.GetString(5)
+                Status = reader.GetString(6)
+                CreatedAt = DateTimeOffset.Parse(reader.GetString(7))
+                LastModified = DateTimeOffset.Parse(reader.GetString(8))
+                Metadata = 
+                    try
+                        JsonSerializer.Deserialize<Map<string, obj>>(reader.GetString(9))
+                    with _ -> Map.empty
+            })
+        if results.Length > 0 then Some results.[0] else None
+
+    /// Save a failed attempt to the database
+    let saveFailedAttempt (config: AppConfig) (failedAttempt: FailedAttempt) =
+        let sql = """
+            INSERT INTO FailedAttempts (RelatedIssueTitle, RelatedIssueDescription, FailedCodeSnippet, ReasonForFailure, Timestamp)
+            VALUES (@relatedIssueTitle, @relatedIssueDescription, @failedCodeSnippet, @reasonForFailure, @timestamp)
+        """
+        let parameters = [
+            ("@relatedIssueTitle", box failedAttempt.RelatedIssueTitle)
+            ("@relatedIssueDescription", box failedAttempt.RelatedIssueDescription)
+            ("@failedCodeSnippet", box failedAttempt.FailedCodeSnippet)
+            ("@reasonForFailure", box failedAttempt.ReasonForFailure)
+            ("@timestamp", box (failedAttempt.Timestamp.ToString("O")))
+        ]
         
         try
             executeNonQuery config.DbConnectionString sql parameters
-            printfn $"Updated tracked issue {issueId} generated plan"
+            printfn $"Saved failed attempt for {failedAttempt.RelatedIssueTitle}"
         with
         | ex ->
-            printfn $"Failed to update tracked issue plan: {ex.Message}"
-    
-    // Correct type definitions and usage for FailedAttempts
-    module FailedAttempts =
+            printfn $"Failed to save failed attempt: {ex.Message}"
 
-        type FailedAttempt = {
-            RelatedIssueTitle: string
-            RelatedIssueDescription: string
-            FailedCodeSnippet: string
-            ReasonForFailure: string
-            Timestamp: DateTime
-        }
+    /// Get all failed attempts from the database
+    let getAllFailedAttempts (config: AppConfig) : FailedAttempt list =
+        let sql = "SELECT Id, RelatedIssueTitle, RelatedIssueDescription, FailedCodeSnippet, ReasonForFailure, Timestamp FROM FailedAttempts ORDER BY Timestamp DESC"
+        let parameters = []
+        
+        query config.DbConnectionString sql parameters (fun reader ->
+            {
+                Id = reader.GetInt32(0)
+                RelatedIssueTitle = reader.GetString(1)
+                RelatedIssueDescription = reader.GetString(2)
+                FailedCodeSnippet = reader.GetString(3)
+                ReasonForFailure = if reader.IsDBNull(4) then None else Some (reader.GetString(4))
+                Timestamp = DateTimeOffset.Parse(reader.GetString(5))
+            })
 
-        let saveFailedAttempt (config: DbConfig) (attempt: FailedAttempt) =
-            let sql = "INSERT INTO FailedAttempts (RelatedIssueTitle, RelatedIssueDescription, FailedCodeSnippet, ReasonForFailure, Timestamp) VALUES (@title, @description, @snippet, @reason, @timestamp)"
-            let parameters = [
-                ("@title", box attempt.RelatedIssueTitle)
-                ("@description", box attempt.RelatedIssueDescription)
-                ("@snippet", box attempt.FailedCodeSnippet)
-                ("@reason", box attempt.ReasonForFailure)
-                ("@timestamp", box (attempt.Timestamp.ToString("O")))
-            ]
-            executeNonQuery config.ConnectionString sql parameters
+    /// Get a failed attempt by Id
+    let getFailedAttemptById (config: AppConfig) (id: int) : FailedAttempt option =
+        let sql = "SELECT Id, RelatedIssueTitle, RelatedIssueDescription, FailedCodeSnippet, ReasonForFailure, Timestamp FROM FailedAttempts WHERE Id = @id"
+        let parameters = [("@id", box id)]
+        
+        query config.DbConnectionString sql parameters (fun reader ->
+            {
+                Id = reader.GetInt32(0)
+                RelatedIssueTitle = reader.GetString(1)
+                RelatedIssueDescription = reader.GetString(2)
+                FailedCodeSnippet = reader.GetString(3)
+                ReasonForFailure = if reader.IsDBNull(4) then None else Some (reader.GetString(4))
+                Timestamp = DateTimeOffset.Parse(reader.GetString(5))
+            }) |> List.tryHead
 
-        let queryFailedAttempts (config: DbConfig) (title: string) =
-            let sql = "SELECT * FROM FailedAttempts WHERE RelatedIssueTitle LIKE @title"
-            let parameters = [("@title", box ("%" + title + "%"))]
-            query config.ConnectionString sql parameters (fun reader ->
-                {
-                    RelatedIssueTitle = reader.GetString(1)
-                    RelatedIssueDescription = reader.GetString(2)
-                    FailedCodeSnippet = reader.GetString(3)
-                    ReasonForFailure = reader.GetString(4)
-                    Timestamp = DateTime.Parse(reader.GetString(5))
-                })
+    /// Save working memory to the database
+    let saveWorkingMemory (config: AppConfig) (workingMemory: WorkingMemory) =
+        let sql = """
+            INSERT OR REPLACE INTO WorkingMemory (IssueId, Plan, InitialCode, Tests, Timestamp)
+            VALUES (@issueId, @plan, @initialCode, @tests, @timestamp)
+        """
+        let parameters = [
+            ("@issueId", box workingMemory.IssueId)
+            ("@plan", box workingMemory.Plan)
+            ("@initialCode", box workingMemory.InitialCode)
+            ("@tests", box workingMemory.Tests)
+            ("@timestamp", box (workingMemory.Timestamp.ToString("O")))
+        ]
+        
+        try
+            executeNonQuery config.DbConnectionString sql parameters
+            printfn $"Saved working memory for issue {workingMemory.IssueId}"
+        with
+        | ex ->
+            printfn $"Failed to save working memory: {ex.Message}"
+
+    /// Get working memory from the database by IssueId
+    let getWorkingMemoryByIssueId (config: AppConfig) (issueId: string) : WorkingMemory option =
+        let sql = "SELECT IssueId, Plan, InitialCode, Tests, Timestamp FROM WorkingMemory WHERE IssueId = @issueId"
+        let parameters = [("@issueId", box issueId)]
+        
+        query config.DbConnectionString sql parameters (fun reader ->
+            {
+                IssueId = reader.GetString(0)
+                Plan = reader.GetString(1)
+                InitialCode = reader.GetString(2)
+                Tests = reader.GetString(3)
+                Timestamp = DateTimeOffset.Parse(reader.GetString(4))
+            }) |> List.tryHead
+
+    /// Search verified workflows by title similarity (simple text search)
+    let searchVerifiedWorkflows (config: AppConfig) (searchTerm: string) : VerifiedWorkflow list =
+        let sql = """
+            SELECT Id, SolvedIssueId, OriginalIssueTitle, OriginalIssueDescription, GeneratedPlan, InitialCodeAttempt, GeneratedTests, FinalCorrectCode, Timestamp 
+            FROM VerifiedWorkflows 
+            WHERE OriginalIssueTitle LIKE @searchTerm OR OriginalIssueDescription LIKE @searchTerm
+            ORDER BY Timestamp DESC
+            LIMIT 5
+        """
+        let searchPattern = sprintf "%%%s%%" searchTerm
+        let parameters = [("@searchTerm", box searchPattern)]
+        
+        query config.DbConnectionString sql parameters (fun reader ->
+            {
+                Id = reader.GetInt32(0)
+                SolvedIssueId = reader.GetString(1)
+                OriginalIssueTitle = reader.GetString(2)
+                OriginalIssueDescription = reader.GetString(3)
+                GeneratedPlan = reader.GetString(4)
+                InitialCodeAttempt = reader.GetString(5)
+                GeneratedTests = reader.GetString(6)
+                FinalCorrectCode = reader.GetString(7)
+                Timestamp = DateTimeOffset.Parse(reader.GetString(8))
+                Plan = reader.GetString(4) // Use GeneratedPlan for backward compatibility
+                InitialCode = reader.GetString(5) // Use InitialCodeAttempt for backward compatibility
+                Tests = reader.GetString(6) // Use GeneratedTests for backward compatibility
+            })
+
+    /// Search failed attempts by title similarity (simple text search)
+    let searchFailedAttempts (config: AppConfig) (searchTerm: string) : FailedAttempt list =
+        let sql = """
+            SELECT Id, RelatedIssueTitle, RelatedIssueDescription, FailedCodeSnippet, ReasonForFailure, Timestamp 
+            FROM FailedAttempts 
+            WHERE RelatedIssueTitle LIKE @searchTerm OR RelatedIssueDescription LIKE @searchTerm
+            ORDER BY Timestamp DESC
+            LIMIT 5
+        """
+        let searchPattern = sprintf "%%%s%%" searchTerm
+        let parameters = [("@searchTerm", box searchPattern)]
+        
+        query config.DbConnectionString sql parameters (fun reader ->
+            {
+                Id = reader.GetInt32(0)
+                RelatedIssueTitle = reader.GetString(1)
+                RelatedIssueDescription = reader.GetString(2)
+                FailedCodeSnippet = reader.GetString(3)
+                ReasonForFailure = if reader.IsDBNull(4) then None else Some (reader.GetString(4))
+                Timestamp = DateTimeOffset.Parse(reader.GetString(5))
+            })

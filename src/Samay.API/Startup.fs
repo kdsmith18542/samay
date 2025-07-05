@@ -31,6 +31,17 @@ open Samay.API.DependencyInjection
 /// </summary>
 type Startup(configuration: IConfiguration) =
     /// <summary>
+    /// Static field to track application startup time
+    /// </summary>
+    static member val StartupTime: DateTimeOffset = DateTimeOffset.UtcNow with get, set
+    
+    /// <summary>
+    /// Gets the application uptime since startup
+    /// </summary>
+    static member GetUptime() : TimeSpan =
+        DateTimeOffset.UtcNow - Startup.StartupTime
+    
+    /// <summary>
     /// Gets the application configuration
     /// </summary>
     member val Configuration: IConfiguration = configuration
@@ -178,15 +189,15 @@ type Startup(configuration: IConfiguration) =
         let _ = app.UseRouting()
         let _ = app.UseCors()
         let _ = app.UseAuthentication()
-        // let _ = app.UseAuthorization()
+        let _ = app.UseAuthorization()
 
-        // Temporarily disable health checks to fix startup issue
-        // let _ = app.UseHealthChecks("/health")
-        // let _ = app.UseHealthChecks("/health/database")
-        // let _ = app.UseHealthChecks("/health/task-engine")
-        // let _ = app.UseHealthChecks("/health/rule-engine")
-        // let _ = app.UseHealthChecks("/health/brain")
-        // let _ = app.UseHealthChecks("/health/agent")
+        // Re-enable health checks endpoints
+        let _ = app.UseHealthChecks("/health")
+        let _ = app.UseHealthChecks("/health/database")
+        let _ = app.UseHealthChecks("/health/task-engine")
+        let _ = app.UseHealthChecks("/health/rule-engine")
+        let _ = app.UseHealthChecks("/health/brain")
+        let _ = app.UseHealthChecks("/health/agent")
 
         let _ = app.UseEndpoints(fun endpoints ->
             let _ = endpoints.MapHub<TaskHub>("/hubs/tasks")

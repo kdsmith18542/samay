@@ -3,13 +3,12 @@ module Samay.Brain.ToolRegistry
 open System
 open System.Collections.Generic
 open System.IO
-open Samay.Brain
 open Samay.Brain.Types
-open Samay.Brain.Shared
-open Commands
-open Commands.FileSystemHandler
-open Samay.Brain.LLMProvider
 open Samay.Brain.Config
+open Samay.Brain.Commands
+open Samay.Brain.Commands.FileSystemHandler
+open Samay.Brain.LLMProvider
+open Samay.Brain.Shared
 
 /// Argument schema for tool parameters
 [<CLIMutable>]
@@ -25,12 +24,8 @@ type ToolDefinition = {
     Name: string
     Description: string
     Arguments: ArgumentSchema list
-    Execute: (AppConfig -> Map<string, string> -> Async<JsonResult>)
+    Execute: AppConfig -> Map<string, string> -> Async<JsonResult>
 }
-
-/// Tool registry module
-let getLLMConfig (config: AppConfig) : LLMConfig =
-    Shared.getLLMConfig config
 
 /// Creates a refactor tool definition
 let createRefactorTool () : ToolDefinition = {
@@ -42,8 +37,8 @@ let createRefactorTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let filePath = args.["file"]
-            let context = CommandHandler.createCommandContext config filePath "refactor"
-            let! action = CommandHandler.handleRefactorCommand context filePath
+            let context = Commands.CommandHandler.createCommandContext config filePath "refactor"
+            let! action = Commands.CommandHandler.handleRefactorCommand context filePath
             return { Actions = [action] }
         }
 }
@@ -58,8 +53,8 @@ let createReviewTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let filePath = args.["file"]
-            let context = CommandHandler.createCommandContext config filePath "review"
-            let! action = CommandHandler.handleReviewCommand context filePath
+            let context = Commands.CommandHandler.createCommandContext config filePath "review"
+            let! action = Commands.CommandHandler.handleReviewCommand context filePath
             return { Actions = [action] }
         }
 }
@@ -74,8 +69,8 @@ let createExplainTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let filePath = args.["file"]
-            let context = CommandHandler.createCommandContext config filePath "explain"
-            let! action = CommandHandler.handleExplainCommand context filePath
+            let context = Commands.CommandHandler.createCommandContext config filePath "explain"
+            let! action = Commands.CommandHandler.handleExplainCommand context filePath
             return { Actions = [action] }
         }
 }
@@ -90,8 +85,8 @@ let createGenerateTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let prompt = args.["prompt"]
-            let context = CommandHandler.createCommandContext config "" "generate"
-            let! action = CommandHandler.handleGenerateCommand context prompt
+            let context = Commands.CommandHandler.createCommandContext config "" "generate"
+            let! action = Commands.CommandHandler.handleGenerateCommand context prompt
             return { Actions = [action] }
         }
 }
@@ -106,8 +101,8 @@ let createTestTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let filePath = args.["file"]
-            let context = CommandHandler.createCommandContext config filePath "test"
-            let! action = CommandHandler.handleTestCommand context filePath
+            let context = Commands.CommandHandler.createCommandContext config filePath "test"
+            let! action = Commands.CommandHandler.handleTestCommand context filePath
             return { Actions = [action] }
         }
 }
@@ -122,8 +117,8 @@ let createSearchTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let query = args.["query"]
-            let context = CommandHandler.createCommandContext config "" "search"
-            let! action = CommandHandler.handleSearchCommand context query
+            let context = Commands.CommandHandler.createCommandContext config "" "search"
+            let! action = Commands.CommandHandler.handleSearchCommand context query
             return { Actions = [action] }
         }
 }
@@ -138,8 +133,8 @@ let createWebSearchTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let query = args.["query"]
-            let context = CommandHandler.createCommandContext config "" "websearch"
-            let! action = CommandHandler.handleWebSearchCommand context query
+            let context = Commands.CommandHandler.createCommandContext config "" "websearch"
+            let! action = Commands.CommandHandler.handleWebSearchCommand context query
             return { Actions = [action] }
         }
 }
@@ -154,8 +149,8 @@ let createIssuesTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let projectPath = args.["project"]
-            let context = CommandHandler.createCommandContext config projectPath "issues"
-            let! action = CommandHandler.handleIssuesCommand context projectPath
+            let context = Commands.CommandHandler.createCommandContext config projectPath "issues"
+            let! action = Commands.CommandHandler.handleIssuesCommand context projectPath
             return { Actions = [action] }
         }
 }
@@ -170,8 +165,8 @@ let createIndexProjectTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let directoryPath = args.["directory"]
-            let context = CommandHandler.createCommandContext config directoryPath "indexproject"
-            let! action = CommandHandler.handleIndexProjectCommand context directoryPath
+            let context = Commands.CommandHandler.createCommandContext config directoryPath "indexproject"
+            let! action = Commands.CommandHandler.handleIndexProjectCommand context directoryPath
             return { Actions = [action] }
         }
 }
@@ -188,8 +183,8 @@ let createCurateTool () : ToolDefinition = {
         async {
             let filePath = args.["file"]
             let description = args.["description"]
-            let context = CommandHandler.createCommandContext config filePath "curate"
-            let! action = CommandHandler.handleCurateCommand context filePath description
+            let context = Commands.CommandHandler.createCommandContext config filePath "curate"
+            let! action = Commands.CommandHandler.handleCurateCommand context filePath description
             return { Actions = [action] }
         }
 }
@@ -197,19 +192,19 @@ let createCurateTool () : ToolDefinition = {
 /// Creates a docstring tool definition
 let createDocstringTool () : ToolDefinition = {
     Name = "docstring"
-    Description = "Generate documentation for functions or classes in a file"
+    Description = "Generate documentation for functions and classes"
     Arguments = [
         { Name = "file"; Description = "The file containing the function/class"; IsRequired = true; Type = "file_path" }
-        { Name = "function"; Description = "The function name (optional)"; IsRequired = false; Type = "string" }
-        { Name = "line"; Description = "The line number (optional)"; IsRequired = false; Type = "int" }
+        { Name = "functionName"; Description = "The function/class name to document"; IsRequired = true; Type = "string" }
+        { Name = "lineNumber"; Description = "The line number of the function/class"; IsRequired = true; Type = "int" }
     ]
     Execute = fun config args ->
         async {
             let filePath = args.["file"]
-            let functionName = if args.ContainsKey("function") then Some args.["function"] else None
-            let lineNumber = if args.ContainsKey("line") then Some (int args.["line"]) else None
-            let context = CommandHandler.createCommandContext config filePath "docstring"
-            let! action = CommandHandler.handleDocstringCommand context filePath functionName lineNumber
+            let functionName = args.["functionName"]
+            let lineNumber = int args.["lineNumber"]
+            let context = Commands.CommandHandler.createCommandContext config filePath "docstring"
+            let! action = Commands.CommandHandler.handleDocstringCommand context filePath (Some functionName) (Some lineNumber)
             return { Actions = [action] }
         }
 }
@@ -224,7 +219,7 @@ let createListDirectoryTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let path = args.["path"]
-            let context = CommandHandler.createCommandContext config path "list_directory"
+            let context = Commands.CommandHandler.createCommandContext config path "list_directory"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (ListDirectory path)
             return { Actions = [action] }
         }
@@ -240,7 +235,7 @@ let createReadFileTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let path = args.["path"]
-            let context = CommandHandler.createCommandContext config path "read_file"
+            let context = Commands.CommandHandler.createCommandContext config path "read_file"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (ReadFile path)
             return { Actions = [action] }
         }
@@ -256,7 +251,7 @@ let createCreateEmptyFileTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let path = args.["path"]
-            let context = CommandHandler.createCommandContext config path "create_empty_file"
+            let context = Commands.CommandHandler.createCommandContext config path "create_empty_file"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (CreateEmptyFile path)
             return { Actions = [action] }
         }
@@ -274,7 +269,7 @@ let createAppendToFileTool () : ToolDefinition = {
         async {
             let path = args.["path"]
             let content = args.["content"]
-            let context = CommandHandler.createCommandContext config path "append_to_file"
+            let context = Commands.CommandHandler.createCommandContext config path "append_to_file"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (AppendToFile (path, content))
             return { Actions = [action] }
         }
@@ -292,7 +287,7 @@ let createOverwriteFileTool () : ToolDefinition = {
         async {
             let path = args.["path"]
             let content = args.["content"]
-            let context = CommandHandler.createCommandContext config path "overwrite_file"
+            let context = Commands.CommandHandler.createCommandContext config path "overwrite_file"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (OverwriteFile (path, content))
             return { Actions = [action] }
         }
@@ -308,7 +303,7 @@ let createCreateDirectoryTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let path = args.["path"]
-            let context = CommandHandler.createCommandContext config path "create_directory"
+            let context = Commands.CommandHandler.createCommandContext config path "create_directory"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (CreateDirectory path)
             return { Actions = [action] }
         }
@@ -324,7 +319,7 @@ let createFindFilesTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let pattern = args.["pattern"]
-            let context = CommandHandler.createCommandContext config "" "find_files"
+            let context = Commands.CommandHandler.createCommandContext config "" "find_files"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (FindFiles pattern)
             return { Actions = [action] }
         }
@@ -340,7 +335,7 @@ let createFileExistsTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let path = args.["path"]
-            let context = CommandHandler.createCommandContext config path "file_exists"
+            let context = Commands.CommandHandler.createCommandContext config path "file_exists"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (FileExists path)
             return { Actions = [action] }
         }
@@ -356,7 +351,7 @@ let createDirectoryExistsTool () : ToolDefinition = {
     Execute = fun config args ->
         async {
             let path = args.["path"]
-            let context = CommandHandler.createCommandContext config path "directory_exists"
+            let context = Commands.CommandHandler.createCommandContext config path "directory_exists"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (DirectoryExists path)
             return { Actions = [action] }
         }
@@ -374,8 +369,96 @@ let createMoveFileTool () : ToolDefinition = {
         async {
             let sourcePath = args.["sourcePath"]
             let destinationPath = args.["destinationPath"]
-            let context = CommandHandler.createCommandContext config sourcePath "move_file"
+            let context = Commands.CommandHandler.createCommandContext config sourcePath "move_file"
             let! action = FileSystemHandler.handleFileSystemCommand (Directory.GetCurrentDirectory()) context (MoveFile (sourcePath, destinationPath))
+            return { Actions = [action] }
+        }
+}
+
+/// Creates a web crawl tool definition
+let createWebCrawlTool () : ToolDefinition = {
+    Name = "web_crawl"
+    Description = "Crawl a website and extract its content, links, and structure"
+    Arguments = [
+        { Name = "url"; Description = "The URL of the website to crawl"; IsRequired = true; Type = "string" }
+        { Name = "maxPages"; Description = "Maximum number of pages to crawl (default: 10)"; IsRequired = false; Type = "int" }
+        { Name = "depth"; Description = "Maximum depth of crawling (default: 2)"; IsRequired = false; Type = "int" }
+    ]
+    Execute = fun config args ->
+        async {
+            let url = args.["url"]
+            let maxPages = if args.ContainsKey("maxPages") then int args.["maxPages"] else 10
+            let depth = if args.ContainsKey("depth") then int args.["depth"] else 2
+            let context = Commands.CommandHandler.createCommandContext config "" "web_crawl"
+            let! action = Commands.CommandHandler.handleWebCrawlCommandWrapper context url maxPages depth
+            return { Actions = [action] }
+        }
+}
+
+/// Creates a web scrape tool definition
+let createWebScrapeTool () : ToolDefinition = {
+    Name = "web_scrape"
+    Description = "Scrape content from a specific web page"
+    Arguments = [
+        { Name = "url"; Description = "The URL of the web page to scrape"; IsRequired = true; Type = "string" }
+        { Name = "selector"; Description = "CSS selector to extract specific content (optional)"; IsRequired = false; Type = "string" }
+    ]
+    Execute = fun config args ->
+        async {
+            let url = args.["url"]
+            let selector = if args.ContainsKey("selector") then Some args.["selector"] else None
+            let context = Commands.CommandHandler.createCommandContext config "" "web_scrape"
+            let! action = Commands.CommandHandler.handleWebScrapeCommandWrapper context url selector
+            return { Actions = [action] }
+        }
+}
+
+/// Creates a web extract links tool definition
+let createWebExtractLinksTool () : ToolDefinition = {
+    Name = "web_extract_links"
+    Description = "Extract all links from a web page"
+    Arguments = [
+        { Name = "url"; Description = "The URL of the web page to extract links from"; IsRequired = true; Type = "string" }
+        { Name = "filter"; Description = "Filter links by pattern (e.g., '*.pdf', 'api/*') (optional)"; IsRequired = false; Type = "string" }
+    ]
+    Execute = fun config args ->
+        async {
+            let url = args.["url"]
+            let filter = if args.ContainsKey("filter") then Some args.["filter"] else None
+            let context = Commands.CommandHandler.createCommandContext config "" "web_extract_links"
+            let! action = Commands.CommandHandler.handleWebExtractLinksCommandWrapper context url filter
+            return { Actions = [action] }
+        }
+}
+
+/// Creates a web download tool definition
+let createWebDownloadTool () : ToolDefinition = {
+    Name = "web_download"
+    Description = "Download a file from a URL"
+    Arguments = [
+        { Name = "url"; Description = "The URL of the file to download"; IsRequired = true; Type = "string" }
+        { Name = "destination"; Description = "Local path to save the file (optional)"; IsRequired = false; Type = "file_path" }
+    ]
+    Execute = fun config args ->
+        async {
+            let url = args.["url"]
+            let destination = if args.ContainsKey("destination") then Some args.["destination"] else None
+            let context = Commands.CommandHandler.createCommandContext config "" "web_download"
+            let! action = Commands.CommandHandler.handleWebDownloadCommandWrapper context url destination
+            return { Actions = [action] }
+        }
+}
+
+/// Creates a database query tool definition
+let createDatabaseQueryTool () : ToolDefinition = {
+    Name = "databasequery"
+    Description = "Execute a database query and return results"
+    Arguments = [ { Name = "query"; Description = "SQL query to execute (SELECT only for security)"; IsRequired = true; Type = "string" } ]
+    Execute = fun config args ->
+        async {
+            let query = args.["query"]
+            let context = Commands.CommandHandler.createCommandContext config "" "databasequery"
+            let! action = Commands.CommandHandler.handleDatabaseQueryCommand context query
             return { Actions = [action] }
         }
 }
@@ -393,6 +476,8 @@ let getAvailableTools () : ToolDefinition list = [
     createIndexProjectTool()
     createCurateTool()
     createDocstringTool()
+    // Database tools
+    createDatabaseQueryTool()
     // Filesystem tools
     createListDirectoryTool()
     createReadFileTool()
@@ -404,6 +489,13 @@ let getAvailableTools () : ToolDefinition list = [
     createFileExistsTool()
     createDirectoryExistsTool()
     createMoveFileTool()
+    // Database tools
+    createDatabaseQueryTool()
+    // Web crawling tools
+    createWebCrawlTool()
+    createWebScrapeTool()
+    createWebExtractLinksTool()
+    createWebDownloadTool()
 ]
 
 /// Find a tool by name
@@ -436,4 +528,4 @@ let generateToolDescription (tool: ToolDefinition) : string =
 let generateToolsPrompt (tools: ToolDefinition list) : string =
     tools 
     |> List.map generateToolDescription
-    |> String.concat "\n\n" 
+    |> String.concat "\n\n"

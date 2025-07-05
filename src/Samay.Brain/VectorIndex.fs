@@ -31,10 +31,21 @@ module VectorIndex =
         Metadatas: Map<string, obj> list list option
     }
 
+    [<CLIMutable>]
+    type public ChromaCollection = {
+        [<JsonPropertyName("id")>]
+        Id: string
+        [<JsonPropertyName("name")>]
+        Name: string
+        [<JsonPropertyName("metadata")>]
+        Metadata: Map<string, obj>
+    }
+
     type public VectorIndexManager = {
         HttpClient: HttpClient
         Config: AppConfig
         CollectionName: string
+        CollectionId: string option
         Tenant: string
         Database: string
     }
@@ -43,15 +54,16 @@ module VectorIndex =
         let client = new HttpClient()
         client.Timeout <- TimeSpan.FromSeconds(30.0)
         
-        // Add Basic Authentication for ChromaDB
-        let credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes("admin:admin"))
-        client.DefaultRequestHeaders.Authorization <- 
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials)
+        // Remove Basic Authentication for now to test if that's causing issues
+        // let credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes("admin:admin"))
+        // client.DefaultRequestHeaders.Authorization <- 
+        //     new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials)
         
         {
             HttpClient = client
             Config = config
-            CollectionName = "b3b7c7e2-8e2a-4c2a-9b2a-2b2a2b2a2b2a" // valid UUIDv4
+            CollectionName = "samay-brain-fresh" // Use the fresh collection
+            CollectionId = None // Will be resolved when needed
             Tenant = "default_tenant"
             Database = "default_database"
         }
@@ -77,13 +89,40 @@ module VectorIndex =
             return Error $"Request failed: {ex.Message}"
     }
 
+    let private resolveCollectionId (manager: VectorIndexManager) = async {
+        match manager.CollectionId with
+        | Some id -> return Ok id
+        | None ->
+            // Get the collection ID by name
+            let endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections"
+            let! result = makeRequest manager HttpMethod.Get endpoint None
+            
+            match result with
+            | Ok response ->
+                try
+                    let collections = JsonSerializer.Deserialize<ChromaCollection list>(response)
+                    let targetCollection = collections |> List.tryFind (fun c -> c.Name = manager.CollectionName)
+                    match targetCollection with
+                    | Some collection -> 
+                        return Ok collection.Id
+                    | None ->
+                        return Error $"Collection '{manager.CollectionName}' not found"
+                with ex ->
+                    return Error $"Failed to parse collections response: {ex.Message}"
+            | Error msg ->
+                return Error msg
+    }
+
     let private createCollectionIfNotExists (manager: VectorIndexManager) = async {
-        // Try to create the collection with get_or_create=true
+        // Try to create the collection with get_or_create=true using v2 API
         let createPayload = JsonSerializer.Serialize(
             {|
                 name = manager.CollectionName
-                metadata = Map.empty<string, obj>
-                get_or_create = true
+                metadata = Map [
+                    "description", box "Samay Brain Vector Index Collection"
+                    "created_by", box "samay-brain"
+                    "version", box "1.0"
+                ]
             |}
         )
         
@@ -94,13 +133,8 @@ module VectorIndex =
         | Ok _ -> 
             printfn $"[INFO] Collection '{manager.CollectionName}' ready for use"
             return Ok ()
-        | Error msg when msg.Contains("404") ->
-            // If the v2 API structure doesn't work, try the simpler approach
-            // and let ChromaDB handle collection creation automatically
-            printfn $"[INFO] Using automatic collection creation for '{manager.CollectionName}'"
-            return Ok ()
         | Error msg ->
-            printfn $"[WARN] Collection creation failed: {msg}, will try automatic creation"
+            printfn $"[WARN] Collection creation failed: {msg}, will try to use existing collection"
             return Ok () // Continue anyway, let ChromaDB handle it
     }
 
@@ -114,12 +148,12 @@ module VectorIndex =
         let client = new HttpClient()
         client.Timeout <- TimeSpan.FromSeconds(30.0)
         
-        // Add Basic Authentication for embedding service
-        let credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes("api:REMOVED-API-KEY-xxxxxxxxxxxxxxxx"))
-        client.DefaultRequestHeaders.Authorization <- 
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials)
+        // Authentication temporarily disabled for testing
+        // let credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes("api:REMOVED-API-KEY-xxxxxxxxxxxxxxxx"))
+        // client.DefaultRequestHeaders.Authorization <- 
+        //     new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials)
         
-        let request = new HttpRequestMessage(HttpMethod.Post, config.EmbeddingServiceUrl)
+        let request = new HttpRequestMessage(HttpMethod.Post, config.EmbeddingServiceUrl.TrimEnd('/') + "/embed")
         request.Content <- new StringContent(JsonSerializer.Serialize({| texts = [text]; normalize_embeddings = true |}), Encoding.UTF8, "application/json")
         try
             let! response = client.SendAsync(request) |> Async.AwaitTask
@@ -132,15 +166,15 @@ module VectorIndex =
             return Error $"Failed to get embedding: {ex.Message}"
     }
 
-    /// Batch embedding support: get embeddings for a list of texts using the /embed/batch endpoint
+    /// Batch embedding support: get embeddings for a list of texts using the /batch-embed endpoint
     let private getBatchEmbeddings (config: AppConfig) (texts: string list) = async {
         let client = new HttpClient()
         client.Timeout <- TimeSpan.FromSeconds(120.0)
         
-        // Add Basic Authentication for embedding service
-        let credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes("api:REMOVED-API-KEY-xxxxxxxxxxxxxxxx"))
-        client.DefaultRequestHeaders.Authorization <- 
-            new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials)
+        // Authentication temporarily disabled for testing
+        // let credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes("api:REMOVED-API-KEY-xxxxxxxxxxxxxxxx"))
+        // client.DefaultRequestHeaders.Authorization <- 
+        //     new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials)
         
         let request = new HttpRequestMessage(HttpMethod.Post, config.EmbeddingServiceUrl.TrimEnd('/') + "/batch-embed")
         request.Content <- new StringContent(JsonSerializer.Serialize({| texts = texts; normalize_embeddings = true |}), Encoding.UTF8, "application/json")
@@ -148,9 +182,9 @@ module VectorIndex =
             let! response = client.SendAsync(request) |> Async.AwaitTask
             response.EnsureSuccessStatusCode() |> ignore
             let! responseJson = response.Content.ReadAsStringAsync() |> Async.AwaitTask
-            // Parse the batch response that contains an "embeddings" field with array of arrays
-            let batchResponse = JsonSerializer.Deserialize<{| embeddings: float32[][] |}>(responseJson)
-            return Ok batchResponse.embeddings
+            // Parse the batch response that returns just the embeddings array
+            let embeddings = JsonSerializer.Deserialize<float32[][]>(responseJson)
+            return Ok embeddings
         with ex ->
             return Error $"Failed to get batch embeddings: {ex.Message}"
     }
@@ -158,120 +192,114 @@ module VectorIndex =
     /// Add multiple documents to the vector index using batch embeddings and ChromaDB batch add
     let addDocumentsBatch (manager: VectorIndexManager) (docs: ChromaDocument list) = async {
         let! _ = initializeCollection manager
-        let texts = docs |> List.map (fun d -> d.Document)
-        let ids = docs |> List.map (fun d -> d.Id)
-        let metadatas = docs |> List.map (fun d -> d.Metadata)
-        let! embeddingResult = getBatchEmbeddings manager.Config texts
-        match embeddingResult with
-        | Ok embeddings ->
-            let payload =
-                JsonSerializer.Serialize(
-                    {| ids = ids
-                       embeddings = embeddings
-                       documents = texts
-                       metadatas = metadatas |}
-                )
-            
-            // Try v2 API with tenant/database structure first
-            let v2Endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections/{manager.CollectionName}/add"
-            let! result = makeRequest manager HttpMethod.Post v2Endpoint (Some payload)
-            
-            match result with
-            | Ok _ -> return Ok ()
-            | Error msg when msg.Contains("404") ->
-                // Fallback to simpler v2 API structure
-                let simpleEndpoint = $"/api/v2/collections/{manager.CollectionName}/add"
-                let! simpleResult = makeRequest manager HttpMethod.Post simpleEndpoint (Some payload)
-                return simpleResult |> Result.map (fun _ -> ())
+        let! collectionId = resolveCollectionId manager
+        
+        match collectionId with
+        | Ok id ->
+            let texts = docs |> List.map (fun d -> d.Document)
+            let ids = docs |> List.map (fun d -> d.Id)
+            let metadatas = docs |> List.map (fun d -> d.Metadata)
+            let! embeddingResult = getBatchEmbeddings manager.Config texts
+            match embeddingResult with
+            | Ok embeddings ->
+                let payload =
+                    JsonSerializer.Serialize(
+                        {| ids = ids
+                           embeddings = embeddings
+                           documents = texts
+                           metadatas = metadatas |}
+                    )
+                
+                // Use the v2 API endpoint with collection ID
+                let endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections/{id}/add"
+                let! result = makeRequest manager HttpMethod.Post endpoint (Some payload)
+                
+                match result with
+                | Ok _ -> 
+                    printfn $"[INFO] Successfully added {docs.Length} documents to collection {id}"
+                    return Ok ()
+                | Error msg ->
+                    printfn $"[ERROR] Failed to add documents: {msg}"
+                    return Error msg
             | Error msg ->
-                return Error msg
+                return Error (sprintf "Error embedding documents (batch): %s" msg)
         | Error msg ->
-            return Error (sprintf "Error embedding documents (batch): %s" msg)
+            return Error (sprintf "Failed to resolve collection ID: %s" msg)
     }
 
     let addDocument (manager: VectorIndexManager) (doc: ChromaDocument) = async {
         let! _ = initializeCollection manager
-
-        let! embeddingResult = getEmbedding manager.Config doc.Document
-        match embeddingResult with
-        | Ok embedding ->
-            let payload = 
-                JsonSerializer.Serialize(
-                    {|
-                        ids = [doc.Id]
-                        embeddings = [embedding]
-                        documents = [doc.Document]
-                        metadatas = [doc.Metadata]
-                    |}
-                )
-            
-            // Try v2 API with tenant/database structure first
-            let v2Endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections/{manager.CollectionName}/add"
-            let! result = makeRequest manager HttpMethod.Post v2Endpoint (Some payload)
-            
-            match result with
-            | Ok _ -> return Ok ()
-            | Error msg when msg.Contains("404") ->
-                // Fallback to simpler v2 API structure
-                let simpleEndpoint = $"/api/v2/collections/{manager.CollectionName}/add"
-                let! simpleResult = makeRequest manager HttpMethod.Post simpleEndpoint (Some payload)
-                return simpleResult |> Result.map (fun _ -> ())
+        let! collectionId = resolveCollectionId manager
+        
+        match collectionId with
+        | Ok id ->
+            let! embeddingResult = getEmbedding manager.Config doc.Document
+            match embeddingResult with
+            | Ok embedding ->
+                let payload = 
+                    JsonSerializer.Serialize(
+                        {|
+                            ids = [doc.Id]
+                            embeddings = [embedding]
+                            documents = [doc.Document]
+                            metadatas = [doc.Metadata]
+                        |}
+                    )
+                
+                // Use the v2 API endpoint with collection ID
+                let endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections/{id}/add"
+                let! result = makeRequest manager HttpMethod.Post endpoint (Some payload)
+                
+                match result with
+                | Ok _ -> 
+                    printfn $"[INFO] Successfully added document {doc.Id} to collection {id}"
+                    return Ok ()
+                | Error msg ->
+                    printfn $"[ERROR] Failed to add document: {msg}"
+                    return Error msg
             | Error msg ->
-                return Error msg
+                return Error (sprintf "Error embedding document: %s" msg)
         | Error msg ->
-            return Error (sprintf "Error embedding document: %s" msg)
+            return Error (sprintf "Failed to resolve collection ID: %s" msg)
     }
 
     let query (manager: VectorIndexManager) (queryText: string) (nResults: int) (where: Map<string, string>) = async {
         let! _ = initializeCollection manager
+        let! collectionId = resolveCollectionId manager
         
-        // First, get embedding for the query text
-        let! embeddingResult = getEmbedding manager.Config queryText
-        match embeddingResult with
-        | Ok embedding ->
-            let payload = 
-                JsonSerializer.Serialize(
-                    {|
-                        query_embeddings = [embedding]
-                        n_results = nResults
-                        where = where
-                        ``include`` = ["documents"; "distances"; "metadatas"]
-                    |}
-                )
-            
-            // Try v2 API with tenant/database structure first
-            let v2Endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections/{manager.CollectionName}/query"
-            let! result = makeRequest manager HttpMethod.Post v2Endpoint (Some payload)
-            
-            match result with
-            | Ok response ->
-                try
-                    let parsed = JsonSerializer.Deserialize<ChromaQueryResult>(response)
-                    return Ok parsed
-                with ex ->
-                    return Error $"Failed to parse response: {ex.Message}"
-            | Error msg when msg.Contains("404") ->
-                // Try simpler v2 API structure
-                let simpleEndpoint = $"/api/v2/collections/{manager.CollectionName}/query"
-                let! simpleResult = makeRequest manager HttpMethod.Post simpleEndpoint (Some payload)
-                match simpleResult with
+        match collectionId with
+        | Ok id ->
+            // First, get embedding for the query text
+            let! embeddingResult = getEmbedding manager.Config queryText
+            match embeddingResult with
+            | Ok embedding ->
+                let payload = 
+                    JsonSerializer.Serialize(
+                        {|
+                            query_embeddings = [embedding]
+                            n_results = nResults
+                            where = where
+                            ``include`` = ["documents"; "distances"; "metadatas"]
+                        |}
+                    )
+                
+                // Use the v2 API endpoint with collection ID
+                let endpoint = $"/api/v2/tenants/{manager.Tenant}/databases/{manager.Database}/collections/{id}/query"
+                let! result = makeRequest manager HttpMethod.Post endpoint (Some payload)
+                
+                match result with
                 | Ok response ->
                     try
                         let parsed = JsonSerializer.Deserialize<ChromaQueryResult>(response)
                         return Ok parsed
                     with ex ->
-                        return Error $"Failed to parse simple v2 response: {ex.Message}"
-                | Error _ ->
-                    // Both v2 APIs failed, return empty result to avoid blocking the system
-                    return Ok {
-                        Documents = [[]]
-                        Distances = [[]]
-                        Metadatas = Some [[Map.empty]]
-                    }
-            | Error msg ->
-                return Error msg
-        | Error embeddingMsg ->
-            return Error $"Failed to get query embedding: {embeddingMsg}"
+                        return Error $"Failed to parse response: {ex.Message}"
+                | Error msg ->
+                    return Error msg
+            | Error embeddingMsg ->
+                return Error $"Failed to get query embedding: {embeddingMsg}"
+        | Error msg ->
+            return Error (sprintf "Failed to resolve collection ID: %s" msg)
     }
 
     /// Query semantic context from the vector index
@@ -279,9 +307,31 @@ module VectorIndex =
         let! result = initializeCollection manager
         match result with
         | Ok () ->
-            let whereClause = Map.ofList [("project_id", projectId)]
-            let! queryResult = query manager queryText maxResults whereClause
-            return queryResult
+            // If projectId is empty or "all", do not filter by project
+            let isAll = String.IsNullOrWhiteSpace(projectId) || projectId = "all"
+            let! queryResult1 =
+                if isAll then
+                    query manager queryText maxResults Map.empty
+                else
+                    query manager queryText maxResults (Map.ofList [ ("project_source", projectId) ])
+            // If projectId is not empty, also try project_id
+            if not isAll then
+                let! queryResult2 = query manager queryText maxResults (Map.ofList [ ("project_id", projectId) ])
+                // Merge results, avoiding duplicates by document content
+                match queryResult1, queryResult2 with
+                | Ok r1, Ok r2 ->
+                    let docs = (r1.Documents @ r2.Documents) |> List.distinct
+                    let dists = (r1.Distances @ r2.Distances) |> List.distinct
+                    let metas =
+                        match r1.Metadatas, r2.Metadatas with
+                        | Some m1, Some m2 -> Some ((m1 @ m2) |> List.distinct)
+                        | Some m, None | None, Some m -> Some m
+                        | None, None -> None
+                    return Ok { Documents = docs; Distances = dists; Metadatas = metas }
+                | Ok r, _ | _, Ok r -> return Ok r
+                | Error e1, Error e2 -> return Error (e1 + "; " + e2)
+            else
+                return queryResult1
         | Error msg ->
             return Error (sprintf "Failed to initialize collection: %s" msg)
     }

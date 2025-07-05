@@ -24,7 +24,7 @@ module WorkingMemory =
 
     /// Save working memory for an issue
     let saveWorkingMemory (issueId: string) (entry: WorkingMemoryEntry) =
-        workingMemoryStore.AddOrUpdate(issueId, entry, fun _ _ -> entry)
+        workingMemoryStore.AddOrUpdate(issueId, entry, fun _ _ -> entry) |> ignore
         printfn $"Saved working memory for issue {issueId}"
 
     /// Get working memory for an issue
@@ -99,14 +99,12 @@ module WorkingMemory =
         match getWorkingMemory issueId with
         | Some entry ->
             {
+                IssueId = entry.IssueId
                 Plan = entry.Plan
                 InitialCode = entry.InitialCode
                 Tests = entry.Tests
-            }
-        | None ->
-            // Return placeholder data if no working memory exists
-            {
-                Plan = $"Plan for issue {issueId}"
-                InitialCode = $"Initial code for issue {issueId}"
-                Tests = $"Tests for issue {issueId}"
-            } 
+                GeneratedCode = entry.GeneratedCode
+                Timestamp = entry.Timestamp
+                Status = entry.Status
+            } |> Some
+        | None -> None 

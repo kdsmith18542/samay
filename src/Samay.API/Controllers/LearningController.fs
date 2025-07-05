@@ -34,7 +34,7 @@ type LearningController(logger: ILogger<LearningController>, config: AppConfig) 
             this.BadRequest("Failed to search workflows") :> IActionResult
 
     [<HttpPost("failures")>]
-    member this.LogFailedAttempt([<FromBody>] attempt: Database.FailedAttempts.FailedAttempt) : IActionResult =
+    member this.LogFailedAttempt([<FromBody>] attempt: FailedAttempt) : IActionResult =
         try
             LearningEngine.recordFailedAttempt config attempt
             logger.LogInformation("Successfully logged failed attempt: {Reason}", attempt.ReasonForFailure)

@@ -21,7 +21,7 @@ let isPathAllowed (basePath: string) (targetPath: string) : bool =
 
 /// Security: Check for path traversal attacks
 let hasPathTraversal (path: string) : bool =
-    let normalizedPath = path.Replace('\\', '/')
+    let normalizedPath = path.Replace("\\", "/")
     normalizedPath.Contains("/../") || normalizedPath.Contains("..\\")
 
 /// Security: Validate file path with safety checks

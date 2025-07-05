@@ -8,16 +8,12 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="Reporting.fs" />
-    <Compile Include="StatusUpdateNotifier.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="Types.fs" />
     <Compile Include="VectorIndex.fs" />
     <Compile Include="Database.fs" />
-    <Compile Include="LLMProvider.fs" />
-    <Compile Include="Shared.fs" />
-    <Compile Include="Tools/FileSystem.fs" />
     <Compile Include="LogManager.fs" />
+    <Compile Include="LLMProvider.fs" />
     <Compile Include="MemoryRetrieval.fs" />
     <Compile Include="Learning.fs" />
     <Compile Include="SemanticSearch.fs" />
@@ -26,17 +22,28 @@
     <Compile Include="BrainConsultation.fs" />
     <Compile Include="WorkingMemory.fs" />
     <Compile Include="GitIntegration.fs" />
-    <Compile Include="Exec.fs" />
     <Compile Include="LearningEngine.fs" />
     <Compile Include="WorkflowAnalyzer.fs" />
     <Compile Include="FailurePredictor.fs" />
     <Compile Include="RuleEngine.fs" />
+    <Compile Include="Shared.fs" />
+    <Compile Include="AdvancedLearning.fs" />
     <Compile Include="TaskEngine.fs" />
+    <Compile Include="FileOperations.fs" />
+    <Compile Include="StatusUpdateNotifier.fs" />
+    <Compile Include="Exec.fs" />
+    <Compile Include="Reporting.fs" />
+    <Compile Include="CodeChunking.fs" />
     <Compile Include="Commands.fs" />
+    <Compile Include="Library.fs" />
+    <Compile Include="Tools/FileSystem.fs" />
     <Compile Include="Commands/FileSystemHandler.fs" />
     <Compile Include="ToolRegistry.fs" />
     <Compile Include="AgenticChatHandler.fs" />
-    <Compile Include="AdvancedLearning.fs" />
+    <Compile Include="Login.fs" />
+    <Compile Include="DebugSandbox.fs" />
+    <Compile Include="Proto.fs" />
+    <Compile Include="McpClient.fs" />
   </ItemGroup>
 
   <ItemGroup>

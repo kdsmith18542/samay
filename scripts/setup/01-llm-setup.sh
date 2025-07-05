@@ -190,13 +190,9 @@ ExecStart=$SERVER_BINARY \
     -c 3000 \
     --port 8080 \
     --host 0.0.0.0 \
-    --log-dir "$LLM_DIR/logs" \
-    --log-new \
     --flash-attn \
     --api-key "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled" \
-    --chat-template chatml \
     $GPU_LAYERS \
-    --metrics \
     --embedding
 Restart=on-failure
 RestartSec=5s

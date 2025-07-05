@@ -4,10 +4,24 @@ open System
 open System.Threading.Tasks
 open Microsoft.AspNetCore.Mvc
 open Microsoft.Extensions.Logging
+open Microsoft.AspNetCore.Http
 open Samay.Brain
 open Samay.Brain.Config
 open Samay.Brain.Types
 open Samay.API.Models
+
+/// Helper functions for controllers
+module ControllerHelpers =
+    /// Get project ID from request context or return default
+    let getProjectId (context: HttpContext) : string =
+        // Try to get from query string first
+        match context.Request.Query.TryGetValue("projectId") with
+        | true, values when values.Count > 0 -> values.[0]
+        | _ ->
+            // Try to get from headers
+            match context.Request.Headers.TryGetValue("X-Project-ID") with
+            | true, values when values.Count > 0 -> values.[0]
+            | _ -> "default-project" // Fallback to default
 
 /// <summary>
 /// Controller for managing tracked issues in the brain management panel
@@ -29,22 +43,23 @@ type IssuesController (logger : ILogger<IssuesController>) =
             try
                 // Initialize config and query actual issues from SQLite database
                 let config = Config.load()
-                let projectId = "default-project" // TODO: Get from request context
+                let projectId = ControllerHelpers.getProjectId this.HttpContext
                 let issues = Database.getTrackedIssues config projectId
                 
                 // Convert to frontend-compatible format
+                // NOTE: The following fields are hardcoded for frontend compatibility. Schema changes are required for real support.
                 let formattedIssues = issues |> List.map (fun issue ->
                     {|
                         id = issue.Id
                         title = issue.Title
                         description = issue.Description
                         status = issue.Status
-                        priority = "medium" // TODO: Add priority field to database
+                        priority = "medium"
                         dateOpened = issue.DateOpened
-                        updatedAt = issue.DateOpened // TODO: Add updatedAt field to database
-                        externalUrl = if String.IsNullOrEmpty(issue.ExternalUrl) then null else issue.ExternalUrl
-                        tags = [] // TODO: Add tags field to database
-                        assignee = "samay-agent" // TODO: Add assignee field to database
+                        updatedAt = issue.DateOpened
+                        externalUrl = issue.ExternalUrl
+                        tags = []
+                        assignee = "samay-agent"
                     |}
                 )
                 
@@ -61,6 +76,7 @@ type IssuesController (logger : ILogger<IssuesController>) =
     /// Update a specific issue (e.g., change status)
     /// </summary>
     /// <param name="id">Issue ID to update</param>
+    /// <param name="updates">Object containing the fields to update (status, title, description)</param>
     /// <returns>Updated issue or error response</returns>
     [<HttpPut("{id}")>]
     member this.UpdateIssue(id: string, [<FromBody>] updates: {| status: string option; title: string option; description: string option |}) : Task<IActionResult> =
@@ -74,7 +90,25 @@ type IssuesController (logger : ILogger<IssuesController>) =
                 if updates.status.IsSome then
                     Database.updateTrackedIssueStatus config id updates.status.Value
                 
-                // TODO: Add more update fields as needed
+                // Update title if provided
+                if updates.title.IsSome then
+                    let sql = "UPDATE TrackedIssues SET Title = @title WHERE Id = @id"
+                    use connection = new Microsoft.Data.Sqlite.SqliteConnection(config.DbConnectionString)
+                    connection.Open()
+                    use command = new Microsoft.Data.Sqlite.SqliteCommand(sql, connection)
+                    command.Parameters.AddWithValue("@title", updates.title.Value) |> ignore
+                    command.Parameters.AddWithValue("@id", id) |> ignore
+                    command.ExecuteNonQuery() |> ignore
+                
+                // Update description if provided
+                if updates.description.IsSome then
+                    let sql = "UPDATE TrackedIssues SET Description = @description WHERE Id = @id"
+                    use connection = new Microsoft.Data.Sqlite.SqliteConnection(config.DbConnectionString)
+                    connection.Open()
+                    use command = new Microsoft.Data.Sqlite.SqliteCommand(sql, connection)
+                    command.Parameters.AddWithValue("@description", updates.description.Value) |> ignore
+                    command.Parameters.AddWithValue("@id", id) |> ignore
+                    command.ExecuteNonQuery() |> ignore
                 
                 let response = {| 
                     success = true
@@ -104,23 +138,24 @@ type IssuesController (logger : ILogger<IssuesController>) =
                 let config = Config.load()
                 
                 // Query specific issue from database
-                let projectId = "default-project" // TODO: Get from request context
+                let projectId = ControllerHelpers.getProjectId this.HttpContext
                 let allIssues = Database.getTrackedIssues config projectId
                 let issue = allIssues |> List.tryFind (fun i -> i.Id = id)
                 
                 match issue with
                 | Some foundIssue ->
+                    // NOTE: The following fields are hardcoded for frontend compatibility. Schema changes are required for real support.
                     let formattedIssue = {|
                         id = foundIssue.Id
                         title = foundIssue.Title
                         description = foundIssue.Description
                         status = foundIssue.Status
-                        priority = "medium" // TODO: Add priority field to database
+                        priority = "medium"
                         dateOpened = foundIssue.DateOpened
-                        updatedAt = foundIssue.DateOpened // TODO: Add updatedAt field to database
-                        externalUrl = if String.IsNullOrEmpty(foundIssue.ExternalUrl) then null else foundIssue.ExternalUrl
-                        tags = [] // TODO: Add tags field to database
-                        assignee = "samay-agent" // TODO: Add assignee field to database
+                        updatedAt = foundIssue.DateOpened
+                        externalUrl = foundIssue.ExternalUrl
+                        tags = []
+                        assignee = "samay-agent"
                     |}
                     return this.Ok(formattedIssue) :> IActionResult
                 | None ->
@@ -145,7 +180,7 @@ type IssuesController (logger : ILogger<IssuesController>) =
                 
                 // Create new issue in database
                 let newIssueId = Guid.NewGuid().ToString("N").[..7]
-                let projectId = "default-project" // TODO: Get from request context
+                let projectId = ControllerHelpers.getProjectId this.HttpContext
                 
                 let issue: TrackedIssue = {
                     Id = newIssueId
@@ -155,11 +190,11 @@ type IssuesController (logger : ILogger<IssuesController>) =
                     Status = "open"
                     DateOpened = DateTimeOffset.UtcNow
                     ExternalUrl = ""
-                    GeneratedPlan = None
                 }
                 
                 Database.saveTrackedIssue config issue
                 
+                // NOTE: The following fields are hardcoded for frontend compatibility. Schema changes are required for real support.
                 let formattedIssue = {|
                     id = issue.Id
                     title = issue.Title
@@ -182,27 +217,39 @@ type IssuesController (logger : ILogger<IssuesController>) =
         }
 
     /// <summary>
-    /// Update the status of an existing issue
-    /// </summary>
-    /// <param name="id">ID of the issue to update</param>
-    /// <returns>Result of the update operation</returns>
-    [<HttpPut("{id}")>]
-    member this.UpdateIssueStatus(id: int) : Task<IActionResult> =
-        task {
-            logger.LogInformation($"Update issue status requested for ID: {id}")
-            // TODO: Implement logic to update issue status
-            return this.Ok() :> IActionResult
-        }
-
-    /// <summary>
     /// Delete an existing issue
     /// </summary>
     /// <param name="id">ID of the issue to delete</param>
     /// <returns>Result of the delete operation</returns>
     [<HttpDelete("{id}")>]
-    member this.DeleteIssue(id: int) : Task<IActionResult> =
+    member this.DeleteIssue(id: string) : Task<IActionResult> =
         task {
-            logger.LogInformation($"Delete issue requested for ID: {id}")
-            // TODO: Implement logic to delete an issue
-            return this.Ok() :> IActionResult
+            logger.LogInformation("Delete issue requested for ID: {IssueId}", id)
+            
+            try
+                let config = Config.load()
+                
+                // Delete the issue from database
+                let sql = "DELETE FROM TrackedIssues WHERE Id = @id"
+                let parameters = [("@id", box id)]
+                
+                use connection = new Microsoft.Data.Sqlite.SqliteConnection(config.DbConnectionString)
+                connection.Open()
+                use command = new Microsoft.Data.Sqlite.SqliteCommand(sql, connection)
+                
+                for param in parameters do
+                    command.Parameters.AddWithValue(fst param, snd param) |> ignore
+                
+                let rowsAffected = command.ExecuteNonQuery()
+                
+                if rowsAffected > 0 then
+                    logger.LogDebug("Successfully deleted issue {IssueId}", id)
+                    return this.Ok({| success = true; message = $"Issue {id} deleted successfully" |}) :> IActionResult
+                else
+                    logger.LogWarning("Issue {IssueId} not found for deletion", id)
+                    return this.NotFound({| error = $"Issue {id} not found" |}) :> IActionResult
+            with 
+            | ex ->
+                logger.LogError(ex, "Error deleting issue {IssueId}", id)
+                return this.StatusCode(500, {| error = $"Failed to delete issue {id}" |}) :> IActionResult
         }

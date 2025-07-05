@@ -1,8 +1,8 @@
 {
   "DbFilePath": "samay_brain.sqlite",
   "ChromaDbUrl": "http://localhost:8000",
-  "EmbeddingServiceUrl": "http://localhost:8001/embed",
-  "LocalLlmUrl": "http://localhost:1234/v1/chat/completions",
+  "EmbeddingServiceUrl": "http://localhost:8003",
+  "LocalLlmUrl": "http://localhost:8080/v1",
   "GitLabApiUrl": "https://gitlab.com/api/v4",
   "GitLabApiToken": "",
   "DbConnectionString": "Data Source=samay_brain.sqlite"

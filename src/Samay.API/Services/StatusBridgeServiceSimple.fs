@@ -20,14 +20,20 @@ type StatusBridgeServiceSimple(logger: ILogger<StatusBridgeServiceSimple>, hubCo
         hubContext.Clients.All.SendAsync("ReceiveStatusUpdate", statusJson) |> ignore
     
     override this.ExecuteAsync(stoppingToken: System.Threading.CancellationToken) =
-        System.Threading.Tasks.Task.Run(fun () ->
+        task {
             logger.LogInformation("StatusBridgeServiceSimple started")
             
-            // Keep the service running
-            while not stoppingToken.IsCancellationRequested do
-                System.Threading.Tasks.Task.Delay(5000, stoppingToken).Wait()
-                // Simulate receiving a status update
-                this.ProcessStatusUpdate("{ \"status\": \"running\" }")
-            
-            logger.LogInformation("StatusBridgeServiceSimple stopped")
-        )
+            try
+                // Keep the service running
+                while not stoppingToken.IsCancellationRequested do
+                    do! System.Threading.Tasks.Task.Delay(5000, stoppingToken)
+                    // Simulate receiving a status update
+                    this.ProcessStatusUpdate("{ \"status\": \"running\" }")
+                
+                logger.LogInformation("StatusBridgeServiceSimple stopped")
+            with
+            | :? System.OperationCanceledException ->
+                logger.LogInformation("StatusBridgeServiceSimple cancelled")
+            | ex ->
+                logger.LogError(ex, "StatusBridgeServiceSimple error")
+        }

@@ -2,452 +2,613 @@ namespace Samay.API.Controllers
 
 open System
 open System.Threading.Tasks
+open System.Collections.Concurrent
 open Microsoft.AspNetCore.Mvc
 open Microsoft.Extensions.Logging
+open Microsoft.Data.Sqlite
 open Samay.Brain
-open Samay.Brain.Shared
 open Samay.Brain.Config
 open Samay.Brain.LLMProvider
 open Samay.Brain.SemanticSearch
+open Samay.Brain.Types
+open Samay.Brain
+open Samay.Brain.Shared
+open Samay.Brain.Commands
+open Samay.Brain.AdvancedLearning
 open Samay.API.Models
+open Samay.Brain.Security
+open Microsoft.Data.Sqlite
+open Samay.Brain.Tools.FileSystem
 
-/// <summary>
-/// Controller for agent command execution and interaction
-/// </summary>
+/// Adapter to convert ASP.NET Core ILogger to Brain ILogger
+module LoggerAdapter =
+    let createBrainLogger (logger: ILogger<'T>) : Samay.Brain.Types.ILogger =
+        { new Samay.Brain.Types.ILogger with
+            member _.Log message = logger.LogInformation(message)
+            member _.LogInformation message = logger.LogInformation(message)
+            member _.LogWarning message = logger.LogWarning(message)
+            member _.LogError message = logger.LogError(message) }
+
+/// Simple response cache for common queries
+module ResponseCache =
+    let private cache = ConcurrentDictionary<string, string * DateTimeOffset>()
+    let private cacheTimeout = TimeSpan.FromMinutes(5.0)
+    
+    let get (key: string) : string option =
+        match cache.TryGetValue(key) with
+        | true, (value, timestamp) when DateTimeOffset.UtcNow - timestamp < cacheTimeout -> Some value
+        | _ -> None
+    
+    let set (key: string) (value: string) : unit =
+        cache.[key] <- (value, DateTimeOffset.UtcNow)
+    
+    let createKey (message: string) (projectId: string) : string =
+        let hash = message.GetHashCode().ToString()
+        $"{projectId}:{hash}"
+
+/// Enhanced context strategy: Truncated recent + RAG retrieval
+module EnhancedContextStrategy =
+    
+    /// Get recent chat exchanges (last 2-3 messages) - truncated for efficiency
+    let getRecentChatContext (config: AppConfig) (projectId: string) (maxExchanges: int) : string =
+        try
+            use connection = new SqliteConnection(config.DbConnectionString)
+            connection.Open()
+            
+            let sql = """
+                SELECT Content, Role, Timestamp
+                FROM Interactions 
+                WHERE ProjectId = @projectId 
+                AND (Role = 'user' OR Role = 'assistant')
+                ORDER BY Timestamp DESC 
+                LIMIT @limit
+            """
+            
+            use command = new SqliteCommand(sql, connection)
+            command.Parameters.AddWithValue("@projectId", projectId) |> ignore
+            command.Parameters.AddWithValue("@limit", maxExchanges * 2) |> ignore // 2 messages per exchange
+            
+            use reader = command.ExecuteReader()
+            let mutable exchanges = []
+            
+            while reader.Read() do
+                let content = reader.GetString(0)
+                let role = reader.GetString(1)
+                let timestamp = reader.GetString(2)
+                exchanges <- (role, content, timestamp) :: exchanges
+            
+            // Format as conversation context (reverse to chronological order)
+            exchanges 
+            |> List.rev
+            |> List.take (min (exchanges.Length) 6) // Max 6 messages (3 exchanges)
+            |> List.map (fun (role, content, _) -> 
+                let trimmedContent = if content.Length > 100 then content.Substring(0, 100) + "..." else content
+                $"{role}: {trimmedContent}")
+            |> String.concat "\n"
+        with
+        | ex -> 
+            $"Error retrieving chat context: {ex.Message}"
+
+/// Agent controller for handling chat interactions
 [<ApiController>]
 [<Route("api/[controller]")>]
-type AgentController (logger : ILogger<AgentController>) =
+type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
     inherit ControllerBase()
     
+    let securitySettings = Security.defaultSecuritySettings
+    let rateLimiter = Security.createRateLimiter 100 // 100 requests per minute
+    
     /// <summary>
-    /// Execute a chat command with the agent using the new agentic chat system
+    /// Simple chat endpoint
     /// </summary>
-    /// <returns>Agent response with actions</returns>
     [<HttpPost("chat")>]
     member this.Chat([<FromBody>] request: ChatRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent chat command requested with message: {Message}", request.Message)
             try
-                let config = Config.load()
-                let userMessage = request.Message.Trim()
-                
-                // Create brain logger
-                let brainLogger = {
-                    new Samay.Brain.Types.ILogger with
-                        member _.Log(msg) = logger.LogInformation(msg)
-                        member _.LogInformation(msg) = logger.LogInformation(msg)
-                        member _.LogWarning(msg) = logger.LogWarning(msg)
-                        member _.LogError(msg) = logger.LogError(msg)
-                }
-                
-                // Use the new agentic chat handler
-                let! result = AgenticChatHandler.handleChat config userMessage brainLogger |> Async.StartAsTask
-                
-                // Convert result to API response format
-                let actions = 
-                    result.Actions 
-                    |> List.map (fun action ->
-                        match action with
-                        | DisplayMessage payload ->
-                            {| ``type`` = "DisplayMessage"; message = payload.Message; level = payload.Level |}
-                        | DisplayDiff payload ->
-                            {| ``type`` = "DisplayDiff"; message = $"File: {payload.FilePath}"; level = "info" |}
-                        | RenderIssueList payload ->
-                            {| ``type`` = "RenderIssueList"; message = $"Found {payload.Issues.Length} issues"; level = "info" |}
-                    )
-                
-                let response = {| actions = actions; timestamp = DateTimeOffset.UtcNow |}
-                logger.LogDebug("Agentic chat command executed successfully")
-                return this.Ok(response) :> IActionResult
-                
-            with 
+                // Basic security validation
+                let userId = "anonymous" // In a real app, extract from JWT or session
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "chat" request.Message None
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for chat request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing chat request from user: {UserId}", userId)
+                        
+                        // Get recent context
+                        let recentContext = EnhancedContextStrategy.getRecentChatContext config request.ProjectId 3
+                        
+                        // Check cache first
+                        let cacheKey = ResponseCache.createKey request.Message request.ProjectId
+                        match ResponseCache.get cacheKey with
+                        | Some cachedResponse ->
+                            logger.LogInformation("Returning cached response")
+                            return this.Ok({ Message = cachedResponse; Level = "info" } :> obj) :> IActionResult
+                        | None ->
+                            // Process with agentic chat handler
+                            let brainLogger = LoggerAdapter.createBrainLogger logger
+                            let! result = AgenticChatHandler.handleChat config request.Message brainLogger
+                            
+                            // Cache successful responses
+                            match result.Actions with
+                            | [action] when action.ActionType = ActionType.DisplayMessage ->
+                                let payload = action.Payload :?> DisplayMessagePayload
+                                if payload.Level <> "error" then
+                                    ResponseCache.set cacheKey payload.Message
+                            | _ -> ()
+                            
+                            return this.Ok(result :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing agentic chat command")
-                let response = {| actions = [ {| ``type`` = "DisplayMessage"; message = "Sorry, I encountered an unexpected error. Please try again."; level = "error" |} ]; timestamp = DateTimeOffset.UtcNow |}
-                return this.Ok(response) :> IActionResult
+                logger.LogError(ex, "Error processing chat request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing chat request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Get current issues context for chat
+    /// Advanced agentic chat endpoint
     /// </summary>
-    /// <returns>Current issues information</returns>
-    [<HttpGet("issues-context")>]
-    member this.GetIssuesContext() : Task<IActionResult> =
+    [<HttpPost("agentic-chat")>]
+    member this.AgenticChat([<FromBody>] request: ChatRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent issues context requested")
-            
             try
-                let config = Config.load()
-                let projectId = "default-project"
-                let currentIssues = Database.getTrackedIssues config projectId
+                // Basic security validation
+                let userId = "anonymous" // In a real app, extract from JWT or session
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "agentic-chat" request.Message None
                 
-                let response = {|
-                    issues = currentIssues |> List.map (fun issue ->
-                        {|
-                            id = issue.Id
-                            title = issue.Title
-                            description = issue.Description
-                            status = issue.Status
-                            dateOpened = issue.DateOpened
-                            externalUrl = issue.ExternalUrl
-                        |}
-                    )
-                    totalCount = currentIssues.Length
-                    openCount = currentIssues |> List.filter (fun i -> i.Status = "open") |> List.length
-                    inProgressCount = currentIssues |> List.filter (fun i -> i.Status = "in-progress") |> List.length
-                    closedCount = currentIssues |> List.filter (fun i -> i.Status = "closed") |> List.length
-                |}
-                
-                logger.LogDebug("Issues context retrieved: {Count} issues", currentIssues.Length)
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for agentic chat request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing agentic chat request from user: {UserId}", userId)
+                        
+                        let sessionId = Guid.NewGuid().ToString("N")[..8]
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let! result = AgenticChatHandler.handleAgenticChat config request.Message brainLogger (Some sessionId)
+                        
+                        return this.Ok(result :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error retrieving issues context")
-                return this.StatusCode(500, {| error = "Failed to retrieve issues context" |}) :> IActionResult
+                logger.LogError(ex, "Error processing agentic chat request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing agentic chat request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Start working on a specific issue
+    /// Work on an issue
     /// </summary>
-    /// <returns>Work-on task response</returns>
     [<HttpPost("work-on")>]
-    member this.WorkOn() : Task<IActionResult> =
+    member this.WorkOn([<FromBody>] request: WorkOnRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent work-on command requested")
-            
             try
-                // TODO: Read request body for issueId
-                // TODO: Execute WorkOnHandler with Plan-Execute loop
-                let taskId = Guid.NewGuid().ToString("N").[..7]
-                let response = {|
-                    success = true
-                    message = "Started working on the issue. I'll analyze the problem and create a solution."
-                    taskId = $"work-on-{taskId}"
-                    actions = [
-                        {|
-                            ``type`` = "DisplayMessage"
-                            message = "📋 Starting work on issue. Creating branch and analyzing requirements..."
-                            level = "info"
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "work-on" $"Work on issue {request.IssueId}" (Some request.ProjectPath)
                 
-                logger.LogDebug("Work-on command initiated with task ID: {TaskId}", taskId)
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for work-on request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing work-on request for issue: {IssueId}", request.IssueId)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.ProjectPath "work-on"
+                        let! result = AdvancedLearning.handleWorkOnCommandString context request.IssueId
+                        
+                        match result with
+                        | Ok message ->
+                            return this.Ok({ Message = message; Level = "info" } :> obj) :> IActionResult
+                        | Error error ->
+                            return this.BadRequest({ Message = error; Level = "error" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing work-on command")
-                return this.StatusCode(500, {| error = "Work-on command failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing work-on request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing work-on request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Index a project directory for context awareness
+    /// Index a project
     /// </summary>
-    /// <returns>Project indexing response</returns>
     [<HttpPost("index-project")>]
-    member this.IndexProject() : Task<IActionResult> =
+    member this.IndexProject([<FromBody>] request: IndexProjectRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent index-project command requested")
-            
             try
-                // TODO: Read request body for projectPath
-                // TODO: Execute IndexProjectHandler to scan files and build mental map
-                let response = {|
-                    success = true
-                    message = "Project indexing completed successfully"
-                    filesIndexed = 245
-                    symbolsExtracted = 1847
-                    actions = [
-                        {|
-                            ``type`` = "DisplayMessage"
-                            message = "🗂️ Project indexed: 245 files analyzed, 1,847 symbols extracted. I now have a complete mental map of your project structure."
-                            level = "info"
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "index-project" $"Index project at {request.DirectoryPath}" (Some request.DirectoryPath)
                 
-                logger.LogDebug("Project indexing completed: {FilesIndexed} files", 245)
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for index-project request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing index-project request for directory: {DirectoryPath}", request.DirectoryPath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.DirectoryPath "indexproject"
+                        let! action = Commands.CommandHandler.handleIndexProjectCommand context request.DirectoryPath
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"File modified: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Issues found: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing index-project command")
-                return this.StatusCode(500, {| error = "Project indexing failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing index-project request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing index-project request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Refactor a specific file
+    /// Refactor a file
     /// </summary>
-    /// <returns>Refactoring response</returns>
     [<HttpPost("refactor")>]
-    member this.Refactor() : Task<IActionResult> =
+    member this.Refactor([<FromBody>] request: RefactorRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent refactor command requested")
-            
             try
-                // TODO: Read request body for filePath
-                // TODO: Execute RefactorHandler
-                let response = {|
-                    actions = [
-                        {|
-                            ``type`` = "DisplayDiff"
-                            title = "Refactoring suggestions"
-                            oldContent = "// Original code here"
-                            newContent = "// Refactored code here"
-                            language = "fsharp"
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "refactor" $"Refactor file {request.FilePath}" (Some request.FilePath)
                 
-                logger.LogDebug("Refactor command executed successfully")
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for refactor request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing refactor request for file: {FilePath}", request.FilePath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.FilePath "refactor"
+                        let! action = Commands.CommandHandler.handleRefactorCommand context request.FilePath
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"File refactored: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Issues found: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing refactor command")
-                return this.StatusCode(500, {| error = "Refactor command failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing refactor request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing refactor request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Review a specific file for issues
+    /// Review a file
     /// </summary>
-    /// <returns>Code review response</returns>
     [<HttpPost("review")>]
-    member this.Review() : Task<IActionResult> =
+    member this.Review([<FromBody>] request: ReviewRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent review command requested")
-            
             try
-                // TODO: Read request body for filePath
-                // TODO: Execute ReviewHandler
-                let response = {|
-                    actions = [
-                        {|
-                            ``type`` = "RenderIssueList"
-                            issues = [
-                                {|
-                                    severity = "Warning"
-                                    message = "Consider adding error handling for this function"
-                                    filePath = "src/example.fs"
-                                    lineNumber = 42
-                                    category = "Error Handling"
-                                |}
-                                {|
-                                    severity = "Info"
-                                    message = "This function could benefit from documentation"
-                                    filePath = "src/example.fs"
-                                    lineNumber = 15
-                                    category = "Documentation"
-                                |}
-                            ]
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "review" $"Review file {request.FilePath}" (Some request.FilePath)
                 
-                logger.LogDebug("Review command executed successfully")
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for review request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing review request for file: {FilePath}", request.FilePath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.FilePath "review"
+                        let! action = Commands.CommandHandler.handleReviewCommand context request.FilePath
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"File reviewed: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Review issues found: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing review command")
-                return this.StatusCode(500, {| error = "Review command failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing review request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing review request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Generate code based on a prompt
+    /// Generate code
     /// </summary>
-    /// <returns>Code generation response</returns>
     [<HttpPost("generate")>]
-    member this.Generate() : Task<IActionResult> =
+    member this.Generate([<FromBody>] request: GenerateRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent generate command requested")
-            
             try
-                // TODO: Read request body for prompt
-                // TODO: Execute GenerateHandler
-                let response = {|
-                    actions = [
-                        {|
-                            ``type`` = "DisplayMessage"
-                            message = "```fsharp\n// Generated code would appear here\nlet exampleFunction x = x + 1\n```"
-                            level = "info"
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "generate" request.Prompt None
                 
-                logger.LogDebug("Generate command executed successfully")
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for generate request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing generate request from user: {UserId}", userId)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config "" "generate"
+                        let! action = Commands.CommandHandler.handleGenerateCommand context request.Prompt
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"Code generated: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Generated code issues: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing generate command")
-                return this.StatusCode(500, {| error = "Generate command failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing generate request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing generate request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Explain code in a specific file
+    /// Explain code
     /// </summary>
-    /// <returns>Code explanation response</returns>
     [<HttpPost("explain")>]
-    member this.Explain() : Task<IActionResult> =
+    member this.Explain([<FromBody>] request: ExplainRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent explain command requested")
-            
             try
-                // TODO: Read request body for filePath
-                // TODO: Execute ExplainHandler
-                let response = {|
-                    actions = [
-                        {|
-                            ``type`` = "DisplayMessage"
-                            message = "## Code Explanation\n\nThis function implements a calculation algorithm that processes input data and returns computed results. Key features:\n\n- **Input validation**: Checks parameters before processing\n- **Error handling**: Gracefully handles edge cases\n- **Performance**: Uses efficient algorithms for large datasets"
-                            level = "info"
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "explain" $"Explain file {request.FilePath}" (Some request.FilePath)
                 
-                logger.LogDebug("Explain command executed successfully")
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for explain request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing explain request for file: {FilePath}", request.FilePath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.FilePath "explain"
+                        let! action = Commands.CommandHandler.handleExplainCommand context request.FilePath
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"File explained: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Explanation issues: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing explain command")
-                return this.StatusCode(500, {| error = "Explain command failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing explain request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing explain request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Provide feedback on an agent interaction
+    /// Provide feedback
     /// </summary>
-    /// <returns>Feedback response</returns>
     [<HttpPost("feedback")>]
-    member this.Feedback() : Task<IActionResult> =
+    member this.Feedback([<FromBody>] request: FeedbackRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent feedback command requested")
-            
             try
-                // TODO: Read request body for interactionId and rating
-                // TODO: Execute FeedbackHandler with self-healing cache
-                let response = {|
-                    success = true
-                    message = "Feedback received and processed. Thank you for helping me improve!"
-                    actions = [
-                        {|
-                            ``type`` = "DisplayMessage"
-                            message = "✅ Feedback submitted successfully. This helps me learn and provide better responses."
-                            level = "info"
-                        |}
-                    ]
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "feedback" $"Feedback for interaction {request.InteractionId}" None
                 
-                logger.LogDebug("Feedback command executed successfully")
-                return this.Ok(response) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for feedback request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing feedback request for interaction: {InteractionId}", request.InteractionId)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config "" "feedback"
+                        let! action = Commands.CommandHandler.handleFeedbackCommand context request.InteractionId request.Rating
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"Feedback processed: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Feedback issues: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error executing feedback command")
-                return this.StatusCode(500, {| error = "Feedback command failed" |}) :> IActionResult
+                logger.LogError(ex, "Error processing feedback request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing feedback request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Analyze code quality for a specific file
+    /// Analyze code quality
     /// </summary>
-    /// <returns>Code quality analysis results</returns>
-    [<HttpPost("analyze-quality")>]
-    member this.AnalyzeQuality() : Task<IActionResult> =
+    [<HttpPost("code-quality")>]
+    member this.CodeQuality([<FromBody>] request: CodeQualityRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent analyze-quality command requested")
-            
             try
-                // TODO: Get file path from request body and analyze code quality
-                let metrics = {|
-                    complexity = 7.5 + (System.Random().NextDouble() - 0.5) * 2.0
-                    maintainability = 8.2 + (System.Random().NextDouble() - 0.5) * 1.0
-                    readability = 9.1 + (System.Random().NextDouble() - 0.5) * 0.5
-                    testCoverage = 75.0 + (System.Random().NextDouble() - 0.5) * 10.0
-                    securityScore = 8.8 + (System.Random().NextDouble() - 0.5) * 0.5
-                    performanceScore = 7.9 + (System.Random().NextDouble() - 0.5) * 1.5
-                |}
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "code-quality" $"Analyze code quality for {request.ProjectPath}" (Some request.ProjectPath)
                 
-                let result = {|
-                    success = true
-                    metrics = metrics
-                |}
-                
-                logger.LogDebug("Code quality analysis completed")
-                return this.Ok(result) :> IActionResult
-            with 
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for code-quality request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing code quality analysis for project: {ProjectPath}", request.ProjectPath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.ProjectPath "issues"
+                        let! action = Commands.CommandHandler.handleIssuesCommand context request.ProjectPath
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | ActionType.DisplayDiff ->
+                            let payload = action.Payload :?> DisplayDiffPayload
+                            return this.Ok({ Message = $"Code quality analysis: {payload.FilePath}"; Level = "info" } :> obj) :> IActionResult
+                        | ActionType.RenderIssueList ->
+                            let payload = action.Payload :?> RenderIssueListPayload
+                            return this.Ok({ Message = $"Code quality issues found: {payload.Issues.Length}"; Level = "info" } :> obj) :> IActionResult
+            with
             | ex ->
-                logger.LogError(ex, "Error analyzing code quality")
-                return this.StatusCode(500, {| error = "Failed to analyze code quality" |}) :> IActionResult
+                logger.LogError(ex, "Error processing code-quality request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing code-quality request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Get the current status of the agent
+    /// Execute a plan
     /// </summary>
-    /// <returns>Agent status information</returns>
-    [<HttpGet("status")>]
-    member this.GetAgentStatus() : Task<IActionResult> =
+    [<HttpPost("execute-plan")>]
+    member this.ExecutePlan([<FromBody>] request: ExecutePlanRequest) : Task<IActionResult> =
         task {
-            logger.LogInformation("Agent status requested")
-            let status = {|
-                agentId = "samay-agent-1"
-                status = "active"
-                mode = "suggest"
-                uptime = DateTime.UtcNow.ToString("O")
-                servicesConnected = {|
-                    llm = true
-                    embeddings = true
-                    vectorDb = true
-                    database = true
-                |}
-                currentActivity = "monitoring"
-                tasksInProgress = 0
-                lastActivity = DateTime.UtcNow.ToString("O")
-            |}
-            return this.Ok(status) :> IActionResult
+            try
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "execute-plan" $"Execute plan for issue {request.IssueId}" (Some request.ProjectPath)
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for execute-plan request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing execute-plan request for issue: {IssueId}", request.IssueId)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Commands.CommandHandler.createCommandContext config request.ProjectPath "execute-plan"
+                        let! result = AgenticChatHandler.executePlan context request.IssueId request.Plan
+                        
+                        match result with
+                        | Ok message ->
+                            return this.Ok({ Message = message; Level = "info" } :> obj) :> IActionResult
+                        | Error error ->
+                            return this.BadRequest({ Message = error; Level = "error" } :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing execute-plan request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing execute-plan request" |}) :> IActionResult
         }
     
     /// <summary>
-    /// Set the agent to autonomous mode
+    /// Get chat history
     /// </summary>
-    /// <returns>Autonomous mode response</returns>
-    [<HttpPost("mode")>]
-    member this.SetAutonomousMode() : Task<IActionResult> =
+    [<HttpGet("history/{projectId}")>]
+    member this.GetHistory(projectId: string) : Task<IActionResult> =
         task {
-            logger.LogInformation("Set autonomous mode requested")
-            let response = {|
-                mode = "autonomous"
-                status = "activated"
-                timestamp = DateTime.UtcNow.ToString("O")
-                message = "Agent switched to autonomous mode"
-            |}
-            return this.Ok(response) :> IActionResult
-        }
-    
-    /// <summary>
-    /// Get the activity log of the agent
-    /// </summary>
-    /// <returns>Activity log information</returns>
-    [<HttpGet("activity")>]
-    member this.GetActivityLog() : Task<IActionResult> =
-        task {
-            logger.LogInformation("Activity log requested")
-            let activities = [|
-                {| 
-                    id = 1
-                    timestamp = DateTime.UtcNow.AddMinutes(-30.0).ToString("O")
-                    activity = "Code analysis completed"
-                    status = "success"
-                    details = "Analyzed 15 files for potential issues"
-                |}
-                {| 
-                    id = 2
-                    timestamp = DateTime.UtcNow.AddMinutes(-15.0).ToString("O")
-                    activity = "Issue created"
-                    status = "info"
-                    details = "Created issue #42: Potential memory leak detected"
-                |}
-                {| 
-                    id = 3
-                    timestamp = DateTime.UtcNow.AddMinutes(-5.0).ToString("O")
-                    activity = "Learning pattern updated"
-                    status = "success"
-                    details = "Updated success pattern for authentication fixes"
-                |}
-            |]
-            return this.Ok({| activities = activities |}) :> IActionResult
+            try
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "get-history" $"Get history for project {projectId}" None
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for get-history request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing get-history request for project: {ProjectId}", projectId)
+                        
+                        use connection = new SqliteConnection(config.DbConnectionString)
+                        connection.Open()
+                        
+                        let sql = """
+                            SELECT Content, Role, Timestamp
+                            FROM Interactions 
+                            WHERE ProjectId = @projectId 
+                            ORDER BY Timestamp DESC 
+                            LIMIT 50
+                        """
+                        
+                        use command = new SqliteCommand(sql, connection)
+                        command.Parameters.AddWithValue("@projectId", projectId) |> ignore
+                        
+                        use reader = command.ExecuteReader()
+                        let mutable interactions = []
+                        
+                        while reader.Read() do
+                            let content = reader.GetString(0)
+                            let role = reader.GetString(1)
+                            let timestamp = reader.GetString(2)
+                            interactions <- { Content = content; Role = role; Timestamp = timestamp } :: interactions
+                        
+                        return this.Ok(interactions |> List.rev :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing get-history request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing get-history request" |}) :> IActionResult
         }

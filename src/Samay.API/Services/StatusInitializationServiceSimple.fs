@@ -12,19 +12,25 @@ type StatusInitializationServiceSimple(logger: ILogger<StatusInitializationServi
     inherit BackgroundService()
     
     override this.ExecuteAsync(stoppingToken: System.Threading.CancellationToken) =
-        System.Threading.Tasks.Task.Run(fun () ->
+        task {
             logger.LogInformation("Initializing status update bridge...")
             
-            // Register the status bridge as the global listener for status updates
-            StatusUpdateNotifier.registerListener statusBridge.ProcessStatusUpdate
-            
-            logger.LogInformation("Status update bridge initialized successfully")
-            
-            // Keep the service running
-            while not stoppingToken.IsCancellationRequested do
-                System.Threading.Tasks.Task.Delay(10000, stoppingToken).Wait()
+            try
+                // Register the status bridge as the global listener for status updates
+                StatusUpdateNotifier.registerListener statusBridge.ProcessStatusUpdate
                 
-            // Cleanup on shutdown
-            StatusUpdateNotifier.unregisterListener()
-            logger.LogInformation("Status update bridge stopped")
-        )
+                logger.LogInformation("Status update bridge initialized successfully")
+                
+                // Keep the service running
+                while not stoppingToken.IsCancellationRequested do
+                    do! System.Threading.Tasks.Task.Delay(10000, stoppingToken)
+                    
+                // Cleanup on shutdown
+                StatusUpdateNotifier.unregisterListener()
+                logger.LogInformation("Status update bridge stopped")
+            with
+            | :? System.OperationCanceledException ->
+                logger.LogInformation("StatusInitializationServiceSimple cancelled")
+            | ex ->
+                logger.LogError(ex, "StatusInitializationServiceSimple error")
+        }

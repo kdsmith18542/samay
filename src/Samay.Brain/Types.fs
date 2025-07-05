@@ -34,7 +34,6 @@ module Types =
         Status: string  // "open", "closed", "in-progress"
         DateOpened: DateTimeOffset
         ExternalUrl: string  // URL to the issue in an external system like GitLab
-        GeneratedPlan: string option  // The agent's generated plan for this issue
     }
 
     [<CLIMutable>]
@@ -127,15 +126,152 @@ module Types =
         | Create of filePath: string * content: string
         | Delete of filePath: string
 
-    // ---- STUBS FOR MISSING TYPES ----
+    // ---- SCAN RESULT TYPES FOR SECURITY AUDIT AND CODE ANALYSIS ----
+    
+    /// Scan status enumeration
+    type ScanStatus = 
+        | Pending
+        | InProgress
+        | Completed
+        | Failed of reason: string
+        | Cancelled
+    
+    /// Scan type enumeration
+    type ScanType =
+        | SecurityAudit
+        | CodeQuality
+        | PerformanceAnalysis
+        | DependencyScan
+        | CustomScan of name: string
+    
+    /// Issue severity levels
+    type IssueSeverity =
+        | Critical
+        | High
+        | Medium
+        | Low
+        | Info
+    
+    /// Issue type enumeration
+    type IssueType =
+        | SecurityVulnerability of vulnerabilityType: string
+        | CodeQuality of qualityType: string
+        | Performance of performanceType: string
+        | Dependency of dependencyType: string
+        | Custom of customType: string
+    
+    /// Individual issue found during scanning
+    type ScanIssue = {
+        Id: string
+        Type: IssueType
+        Severity: IssueSeverity
+        Title: string
+        Description: string
+        FilePath: string option
+        LineNumber: int option
+        ColumnNumber: int option
+        CodeSnippet: string option
+        Recommendation: string
+        CweId: string option
+        Tags: string list
+        Timestamp: DateTimeOffset
+    }
+    
+    /// Scan configuration
+    type ScanConfig = {
+        ScanType: ScanType
+        TargetPaths: string list
+        ExcludePatterns: string list
+        FileExtensions: string list
+        MaxFileSize: int64
+        EnableDeepScan: bool
+        CustomRules: Map<string, string> option
+        TimeoutMinutes: int
+    }
+    
+    /// Scan statistics
+    type ScanStatistics = {
+        FilesScanned: int
+        LinesScanned: int
+        IssuesFound: int
+        ScanDuration: TimeSpan
+        StartTime: DateTimeOffset
+        EndTime: DateTimeOffset option
+        AverageScanTimePerFile: TimeSpan
+        FilesWithIssues: int
+        CriticalIssues: int
+        HighIssues: int
+        MediumIssues: int
+        LowIssues: int
+        InfoIssues: int
+    }
+    
+    /// Scan summary information
+    type ScanSummary = {
+        TotalIssues: int
+        RiskScore: float
+        Recommendations: string list
+        OverallStatus: string
+    }
+    
+    /// Comprehensive scan result
     type ScanResult = {
         Id: string
         ScanId: string
-        FilePath: string
-        Status: string
-        IssuesFound: bool
+        ScanType: ScanType
+        Status: ScanStatus
+        Config: ScanConfig
+        Issues: ScanIssue list
+        Statistics: ScanStatistics
+        Summary: ScanSummary
+        Metadata: Map<string, obj>
         Timestamp: DateTimeOffset
-        Metadata: Map<string, string>
+    }
+    
+    /// Scan session for tracking multiple scans
+    type ScanSession = {
+        Id: string
+        Name: string
+        Description: string
+        ProjectId: string
+        ScanResults: ScanResult list
+        CreatedAt: DateTimeOffset
+        UpdatedAt: DateTimeOffset
+        Status: ScanStatus
+        Metadata: Map<string, obj>
+    }
+
+    // Execution types for command execution
+    type ExecParams = {
+        Command: string list
+        Cwd: string option
+        TimeoutMs: int option
+        Environment: Map<string, string> option
+    }
+
+    type ExecOutput = {
+        ExitCode: int
+        StandardOutput: string
+        StandardError: string
+        ExecutionTime: TimeSpan
+        TimedOut: bool
+    }
+
+    // Re-export AppConfig from Config.fs for test and type visibility
+    type AppConfig = Samay.Brain.Config.AppConfig
+
+    type ILogger =
+        abstract member Log: string -> unit
+        abstract member LogInformation: string -> unit
+        abstract member LogWarning: string -> unit
+        abstract member LogError: string -> unit
+
+    [<CLIMutable>]
+    type PreventionRecommendation = {
+        Priority: string
+        Recommendations: string list
+        CodeReview: string
+        Testing: string
     }
 
     type Session = {
@@ -169,12 +305,6 @@ module Types =
         UserName: string option
         UserEmail: string option
     }
-
-    type ILogger =
-        abstract member Log: string -> unit
-        abstract member LogInformation: string -> unit
-        abstract member LogWarning: string -> unit
-        abstract member LogError: string -> unit
 
     // Brain consultation feedback and learning types
     type InteractionFeedback = {
@@ -254,6 +384,7 @@ module Types =
 
     [<CLIMutable>]
     type VerifiedWorkflow = {
+        Id: int
         SolvedIssueId: string  // Changed from int to string to match TrackedIssues.Id
         OriginalIssueTitle: string
         OriginalIssueDescription: string
@@ -261,6 +392,28 @@ module Types =
         InitialCodeAttempt: string
         GeneratedTests: string
         FinalCorrectCode: string
+        Plan: string // for backward compatibility, can be deprecated
+        InitialCode: string // for backward compatibility, can be deprecated
+        Tests: string // for backward compatibility, can be deprecated
+        Timestamp: DateTimeOffset
+    }
+
+    [<CLIMutable>]
+    type FailedAttempt = {
+        Id: int
+        RelatedIssueTitle: string
+        RelatedIssueDescription: string
+        FailedCodeSnippet: string
+        ReasonForFailure: string option
+        Timestamp: DateTimeOffset
+    }
+
+    [<CLIMutable>]
+    type WorkingMemory = {
+        IssueId: string
+        Plan: string
+        InitialCode: string
+        Tests: string
         Timestamp: DateTimeOffset
     }
 
@@ -280,14 +433,6 @@ module Types =
     }
 
     [<CLIMutable>]
-    type FailureAnalysisPattern = {
-        FailureReason: string
-        Frequency: int
-        CommonCodePatterns: string list
-        PreventionStrategies: string list
-    }
-
-    [<CLIMutable>]
     type FailurePrediction = {
         FailureProbability: float
         RiskLevel: RiskLevel
@@ -295,15 +440,7 @@ module Types =
         PreventionRecommendations: string list
         IdentifiedRisks: FailurePattern list
         RecommendedActions: string list
-        HistoricalContext: FailureAnalysisPattern list
-    }
-
-    [<CLIMutable>]
-    type PreventionRecommendation = {
-        Priority: string
-        Recommendations: string list
-        CodeReview: string
-        Testing: string
+        HistoricalContext: FailurePattern list
     }
 
     // ---- LEARNING ENGINE TYPES ----
@@ -344,16 +481,9 @@ module Types =
         Reasoning: string
     }
 
-    // ---- DATABASE CONFIG TYPE ----
-    
-    type DbConfig = {
-        ConnectionString: string
-    }
-
     // ---- GIT INTEGRATION TYPES ----
     
-    [<CLIMutable>]
-    type SolutionHistory = {
+    type GitSolutionHistory = {
         MergeCommit: string
         CommitMessage: string
         Diff: string
@@ -361,13 +491,10 @@ module Types =
         Timestamp: DateTimeOffset
     }
 
-    // ---- WORKING MEMORY TYPES ----
+    // ---- DATABASE CONFIG TYPE ----
     
-    [<CLIMutable>]
-    type WorkingMemorySummary = {
-        Plan: string
-        InitialCode: string
-        Tests: string
+    type DbConfig = {
+        ConnectionString: string
     }
 
     // ---- CLI ARGUMENT TYPES FOR MISSING MODULES ----
@@ -439,6 +566,3 @@ module Types =
                 | File _ -> "Protocol file path"
                 | Verbose -> "Enable verbose output"
                 | Command _ -> "Proto command to execute"
-
-    // Re-export AppConfig from Config.fs for test and type visibility
-    type AppConfig = Samay.Brain.Config.AppConfig

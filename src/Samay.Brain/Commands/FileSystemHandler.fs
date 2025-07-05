@@ -2,6 +2,7 @@ module Samay.Brain.Commands.FileSystemHandler
 
 open System
 open System.IO
+open Samay.Brain.Types
 open Samay.Brain.Shared
 open Samay.Brain.Tools.FileSystem
 open Samay.Brain.Config
@@ -20,103 +21,103 @@ type FileSystemCommand =
     | MoveFile of sourcePath: string * destinationPath: string
 
 /// Handle file system commands
-let handleFileSystemCommand (basePath: string) (context: CommandContext) (command: FileSystemCommand) : Async<Action> =
+let handleFileSystemCommand (workingDir: string) (context: CommandContext) (operation: FileSystemCommand) : Async<Action> =
     async {
         let logger = context.Logger
         
         try
-            match command with
+            match operation with
             | ListDirectory path ->
                 logger.LogInformation($"Listing directory: {path}")
-                match listDirectory basePath path with
+                match listDirectory workingDir path with
                 | Ok items ->
                     let itemList = items |> List.map (fun item -> $"  - {Path.GetFileName(item)}") |> String.concat "\n"
                     let message = $"Directory '{path}' contains {items.Length} items:\n{itemList}"
-                    return DisplayMessage { Message = message; Level = "info" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = message; Level = "info" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error listing directory: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error listing directory: {err}"; Level = "error" } }
             
             | ReadFile path ->
                 logger.LogInformation($"Reading file: {path}")
-                match readFile basePath path with
+                match readFile workingDir path with
                 | Ok content ->
                     let preview = if content.Length > 500 then content.Substring(0, 500) + "..." else content
                     let message = $"File '{path}' content ({content.Length} bytes):\n\n{preview}"
-                    return DisplayMessage { Message = message; Level = "info" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = message; Level = "info" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error reading file: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error reading file: {err}"; Level = "error" } }
             
             | CreateEmptyFile path ->
                 logger.LogInformation($"Creating empty file: {path}")
-                match createEmptyFile basePath path with
+                match createEmptyFile workingDir path with
                 | Ok _ ->
-                    return DisplayMessage { Message = $"Created empty file: {path}"; Level = "success" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Created empty file: {path}"; Level = "success" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error creating file: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error creating file: {err}"; Level = "error" } }
             
             | AppendToFile (path, content) ->
                 logger.LogInformation($"Appending to file: {path} ({content.Length} bytes)")
-                match appendToFile basePath path content with
+                match appendToFile workingDir path content with
                 | Ok _ ->
-                    return DisplayMessage { Message = $"Appended {content.Length} bytes to file: {path}"; Level = "success" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Appended {content.Length} bytes to file: {path}"; Level = "success" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error appending to file: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error appending to file: {err}"; Level = "error" } }
             
             | OverwriteFile (path, content) ->
                 logger.LogInformation($"Overwriting file: {path} ({content.Length} bytes)")
-                match overwriteFile basePath path content with
+                match overwriteFile workingDir path content with
                 | Ok _ ->
-                    return DisplayMessage { Message = $"Overwrote file: {path} with {content.Length} bytes"; Level = "success" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Overwrote file: {path} with {content.Length} bytes"; Level = "success" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error overwriting file: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error overwriting file: {err}"; Level = "error" } }
             
             | CreateDirectory path ->
                 logger.LogInformation($"Creating directory: {path}")
-                match createDirectory basePath path with
+                match createDirectory workingDir path with
                 | Ok _ ->
-                    return DisplayMessage { Message = $"Created directory: {path}"; Level = "success" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Created directory: {path}"; Level = "success" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error creating directory: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error creating directory: {err}"; Level = "error" } }
             
             | FindFiles pattern ->
                 logger.LogInformation($"Finding files with pattern: {pattern}")
-                match findFiles basePath pattern with
+                match findFiles workingDir pattern with
                 | Ok files ->
                     let fileList = files |> List.map (fun file -> $"  - {file}") |> String.concat "\n"
                     let message = $"Found {files.Length} files matching '{pattern}':\n{fileList}"
-                    return DisplayMessage { Message = message; Level = "info" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = message; Level = "info" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error finding files: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error finding files: {err}"; Level = "error" } }
             
             | FileExists path ->
                 logger.LogInformation($"Checking if file exists: {path}")
-                match fileExists basePath path with
+                match fileExists workingDir path with
                 | Ok exists ->
                     let message = if exists then $"File exists: {path}" else $"File does not exist: {path}"
-                    return DisplayMessage { Message = message; Level = "info" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = message; Level = "info" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error checking file existence: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error checking file existence: {err}"; Level = "error" } }
             
             | DirectoryExists path ->
                 logger.LogInformation($"Checking if directory exists: {path}")
-                match directoryExists basePath path with
+                match directoryExists workingDir path with
                 | Ok exists ->
                     let message = if exists then $"Directory exists: {path}" else $"Directory does not exist: {path}"
-                    return DisplayMessage { Message = message; Level = "info" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = message; Level = "info" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error checking directory existence: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error checking directory existence: {err}"; Level = "error" } }
             
             | MoveFile (sourcePath, destinationPath) ->
                 logger.LogInformation($"Moving file from {sourcePath} to {destinationPath}")
-                match moveFile basePath sourcePath destinationPath with
+                match moveFile workingDir sourcePath destinationPath with
                 | Ok _ ->
-                    return DisplayMessage { Message = $"Moved file from {sourcePath} to {destinationPath}"; Level = "success" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Moved file from {sourcePath} to {destinationPath}"; Level = "success" } }
                 | Error err ->
-                    return DisplayMessage { Message = $"Error moving file: {err}"; Level = "error" }
+                    return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Error moving file: {err}"; Level = "error" } }
         
         with ex ->
             logger.LogError($"Unexpected error in file system command: {ex.Message}")
-            return DisplayMessage { Message = $"Unexpected error: {ex.Message}"; Level = "error" }
+            return { ActionType = ActionType.DisplayMessage; Payload = box { Message = $"Unexpected error: {ex.Message}"; Level = "error" } }
     }
 
 /// Parse file system command from string arguments

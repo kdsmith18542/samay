@@ -322,20 +322,32 @@ export function activate(context: vscode.ExtensionContext) {
 
     // Register context menu commands for issues
     context.subscriptions.push(
-        vscode.commands.registerCommand('samay.workOnIssue', async (issueId: string) => {
-            await issuesTreeProvider.workOnIssue(issueId);
+        vscode.commands.registerCommand('samay.workOnIssue', async (issueItem: IssueItem) => {
+            if (issueItem && issueItem.issueId) {
+                await issuesTreeProvider.workOnIssue(issueItem.issueId);
+            } else {
+                vscode.window.showErrorMessage('Invalid issue selected');
+            }
         })
     );
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('samay.closeIssue', async (issueId: string) => {
-            await issuesTreeProvider.closeIssue(issueId);
+        vscode.commands.registerCommand('samay.closeIssue', async (issueItem: IssueItem) => {
+            if (issueItem && issueItem.issueId) {
+                await issuesTreeProvider.closeIssue(issueItem.issueId);
+            } else {
+                vscode.window.showErrorMessage('Invalid issue selected');
+            }
         })
     );
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('samay.syncToGitLab', async (issueId: string) => {
-            await issuesTreeProvider.syncToGitLab(issueId);
+        vscode.commands.registerCommand('samay.syncToGitLab', async (issueItem: IssueItem) => {
+            if (issueItem && issueItem.issueId) {
+                await issuesTreeProvider.syncToGitLab(issueItem.issueId);
+            } else {
+                vscode.window.showErrorMessage('Invalid issue selected');
+            }
         })
     );
 

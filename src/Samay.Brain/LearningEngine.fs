@@ -20,12 +20,11 @@ module LearningEngine =
 
     /// Predict potential failures based on past attempts
     let predictFailures (config: AppConfig) (currentCode: string) =
-        let dbConfig = { DbConfig.ConnectionString = config.DbConnectionString }
-        let failedAttempts = Database.FailedAttempts.queryFailedAttempts dbConfig currentCode
+        let failedAttempts = Database.getAllFailedAttempts config
         failedAttempts
         |> List.map (fun f -> {
             FailurePattern = f.FailedCodeSnippet
-            Reason = f.ReasonForFailure
+            Reason = match f.ReasonForFailure with Some r -> r | None -> "Unknown"
             Probability = 0.7 // Calculate based on similarity
         })
 
@@ -35,15 +34,14 @@ module LearningEngine =
         printfn $"Recorded successful workflow for issue {workflow.SolvedIssueId}"
 
     /// Learn from failed attempt
-    let recordFailedAttempt (config: AppConfig) (attempt: Database.FailedAttempts.FailedAttempt) =
-        let dbConfig = { DbConfig.ConnectionString = config.DbConnectionString }
-        Database.FailedAttempts.saveFailedAttempt dbConfig attempt
-        printfn $"Recorded failed attempt: {attempt.ReasonForFailure}"
+    let recordFailedAttempt (config: AppConfig) (attempt: FailedAttempt) =
+        Database.saveFailedAttempt config attempt
+        printfn $"Recorded failed attempt: {attempt.RelatedIssueTitle}"
 
     /// Get learning metrics and insights
     let getLearningMetrics (config: AppConfig) =
         let totalWorkflows = Database.getAllVerifiedWorkflows config |> List.length
-        let totalFailures = Database.FailedAttempts.queryFailedAttempts { DbConfig.ConnectionString = config.DbConnectionString } "" |> List.length
+        let totalFailures = Database.getAllFailedAttempts config |> List.length
         {
             TotalSuccessfulWorkflows = totalWorkflows
             TotalFailedAttempts = totalFailures

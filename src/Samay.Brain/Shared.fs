@@ -23,21 +23,19 @@ type DisplayDiffPayload = {
 
 [<CLIMutable>]
 type RenderIssueListPayload = {
-    // This would contain a list of TrackedIssue, assuming that type is defined elsewhere.
-    // For now, we'll use a placeholder.
-    Issues: obj list
+    Issues: TrackedIssue list // List of tracked issues to render
 }
 
-[<JsonConverter(typeof<JsonStringEnumConverter>)>]
 type ActionType =
     | DisplayMessage
     | DisplayDiff
     | RenderIssueList
 
-type Action =
-    | DisplayMessage of DisplayMessagePayload
-    | DisplayDiff of DisplayDiffPayload
-    | RenderIssueList of RenderIssueListPayload
+[<CLIMutable>]
+type Action = {
+    ActionType: ActionType
+    Payload: obj
+}
 
 [<CLIMutable>]
 type JsonResult = {
@@ -71,9 +69,9 @@ type CommandContext = {
 let getLLMConfig (config: AppConfig) : LLMProvider.LLMConfig =
     {
         ProviderType = LLMProvider.LLMProviderType.LMStudio
-        ModelName = "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled"
-        ApiKey = config.LocalLlmApiKey
+        ModelName = "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled.Q4_0"
+        ApiKey = Some "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled"  // Use model name without quantization as API key
         BaseUrl = Some config.LocalLlmUrl
-        Temperature = 0.2
-        MaxTokens = Some 2048
+        Temperature = 0.1  // Lower temperature for more focused responses
+        MaxTokens = Some 3000  // Use 3000 tokens for max server context window
     }

@@ -32,6 +32,10 @@ module Program =
         try
             try
                 Log.Information("Starting Samay API...")
+                // Record startup time
+                Samay.API.Startup.StartupTime <- DateTimeOffset.UtcNow
+                Log.Information("Samay API startup time recorded: {StartupTime}", Samay.API.Startup.StartupTime)
+                
                 // Create the host builder
                 let hostBuilder =
                     Host.CreateDefaultBuilder(args)
