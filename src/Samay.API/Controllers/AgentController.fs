@@ -13,12 +13,15 @@ open Samay.Brain.SemanticSearch
 open Samay.Brain.Types
 open Samay.Brain
 open Samay.Brain.Shared
-open Samay.Brain.Commands
+open Samay.Brain.SlashCommands
+open Samay.Brain.ProjectCommands
+open Samay.Brain.GitCommands
 open Samay.Brain.AdvancedLearning
 open Samay.API.Models
 open Samay.Brain.Security
 open Microsoft.Data.Sqlite
 open Samay.Brain.Tools.FileSystem
+open Samay.Brain.Commands
 
 /// Adapter to convert ASP.NET Core ILogger to Brain ILogger
 module LoggerAdapter =
@@ -174,7 +177,7 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         
                         let sessionId = Guid.NewGuid().ToString("N")[..8]
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let! result = AgenticChatHandler.handleAgenticChat config request.Message brainLogger (Some sessionId)
+                        let! result = AgenticChatHandler.handleAgenticChat config request.Message brainLogger (Some sessionId) (Some userId) (Some request.ProjectId)
                         
                         return this.Ok(result :> obj) :> IActionResult
             with
@@ -207,7 +210,7 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing work-on request for issue: {IssueId}", request.IssueId)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.ProjectPath "work-on"
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.ProjectPath "work-on"
                         let! result = AdvancedLearning.handleWorkOnCommandString context request.IssueId
                         
                         match result with
@@ -245,8 +248,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing index-project request for directory: {DirectoryPath}", request.DirectoryPath)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.DirectoryPath "indexproject"
-                        let! action = Commands.CommandHandler.handleIndexProjectCommand context request.DirectoryPath
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.DirectoryPath "indexproject"
+                        let! action = SlashCommands.handleIndexProjectCommand context request.DirectoryPath
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -288,8 +291,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing refactor request for file: {FilePath}", request.FilePath)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.FilePath "refactor"
-                        let! action = Commands.CommandHandler.handleRefactorCommand context request.FilePath
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.FilePath "refactor"
+                        let! action = SlashCommands.handleRefactorCommand context request.FilePath
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -331,8 +334,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing review request for file: {FilePath}", request.FilePath)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.FilePath "review"
-                        let! action = Commands.CommandHandler.handleReviewCommand context request.FilePath
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.FilePath "review"
+                        let! action = SlashCommands.handleReviewCommand context request.FilePath
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -374,8 +377,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing generate request from user: {UserId}", userId)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config "" "generate"
-                        let! action = Commands.CommandHandler.handleGenerateCommand context request.Prompt
+                        let context = Samay.Brain.CommandHandler.createCommandContext config "" "generate"
+                        let! action = SlashCommands.handleGenerateCommand context request.Prompt
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -417,8 +420,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing explain request for file: {FilePath}", request.FilePath)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.FilePath "explain"
-                        let! action = Commands.CommandHandler.handleExplainCommand context request.FilePath
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.FilePath "explain"
+                        let! action = SlashCommands.handleExplainCommand context request.FilePath
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -460,8 +463,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing feedback request for interaction: {InteractionId}", request.InteractionId)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config "" "feedback"
-                        let! action = Commands.CommandHandler.handleFeedbackCommand context request.InteractionId request.Rating
+                        let context = Samay.Brain.CommandHandler.createCommandContext config "" "feedback"
+                        let! action = SlashCommands.handleFeedbackCommand context request.InteractionId request.Rating
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -503,8 +506,8 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing code quality analysis for project: {ProjectPath}", request.ProjectPath)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.ProjectPath "issues"
-                        let! action = Commands.CommandHandler.handleIssuesCommand context request.ProjectPath
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.ProjectPath "issues"
+                        let! action = SlashCommands.handleIssuesCommand context request.ProjectPath
                         
                         match action.ActionType with
                         | ActionType.DisplayMessage ->
@@ -546,7 +549,7 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
                         logger.LogInformation("Processing execute-plan request for issue: {IssueId}", request.IssueId)
                         
                         let brainLogger = LoggerAdapter.createBrainLogger logger
-                        let context = Commands.CommandHandler.createCommandContext config request.ProjectPath "execute-plan"
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.ProjectPath "execute-plan"
                         let! result = AgenticChatHandler.executePlan context request.IssueId request.Plan
                         
                         match result with
@@ -611,4 +614,213 @@ type AgentController(logger: ILogger<AgentController>, config: AppConfig) =
             | ex ->
                 logger.LogError(ex, "Error processing get-history request")
                 return this.StatusCode(500, {| error = "Internal server error occurred while processing get-history request" |}) :> IActionResult
+        }
+
+    /// <summary>
+    /// Get full auto state for a user
+    /// </summary>
+    [<HttpGet("full-auto-state/{userId}")>]
+    member this.GetFullAutoState(userId: string) : Task<IActionResult> =
+        task {
+            try
+                // Basic security validation
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "get-full-auto-state" $"Get full auto state for user {userId}" None
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for get-full-auto-state request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing get-full-auto-state request for user: {UserId}", userId)
+                        
+                        let state = Database.getFullAutoState config userId
+                        return this.Ok(state :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing get-full-auto-state request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing get-full-auto-state request" |}) :> IActionResult
+        }
+
+    /// <summary>
+    /// Update full auto state (enable/disable)
+    /// </summary>
+    [<HttpPost("full-auto-state")>]
+    member this.UpdateFullAutoState([<FromBody>] request: FullAutoStateRequest) : Task<IActionResult> =
+        task {
+            try
+                // Basic security validation
+                let userId = request.UserId
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "update-full-auto-state" $"Update full auto state to {request.IsEnabled}" None
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for update-full-auto-state request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing update-full-auto-state request for user: {UserId}, enabled: {IsEnabled}", userId, request.IsEnabled)
+                        
+                        let updatedState = Database.updateFullAutoState config userId request.IsEnabled request.ProjectId
+                        return this.Ok(updatedState :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing update-full-auto-state request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing update-full-auto-state request" |}) :> IActionResult
+        }
+
+    /// <summary>
+    /// Get all full auto states (admin only)
+    /// </summary>
+    [<HttpGet("full-auto-states")>]
+    member this.GetAllFullAutoStates() : Task<IActionResult> =
+        task {
+            try
+                // Basic security validation
+                let userId = "admin" // In a real app, check admin permissions
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "get-all-full-auto-states" "Get all full auto states" None
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for get-all-full-auto-states request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing get-all-full-auto-states request")
+                        
+                        let states = Database.getAllFullAutoStates config
+                        return this.Ok(states :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing get-all-full-auto-states request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing get-all-full-auto-states request" |}) :> IActionResult
+        }
+
+    /// <summary>
+    /// Trigger learning process
+    /// </summary>
+    [<HttpPost("learn")>]
+    member this.Learn([<FromBody>] request: LearnRequest) : Task<IActionResult> =
+        task {
+            try
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "learn" "Trigger learning process" (Some request.ProjectPath)
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for learn request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing learn request for project: {ProjectPath}", request.ProjectPath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.ProjectPath "learn"
+                        let! action = SlashCommands.handleLearnCommand context
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | _ ->
+                            return this.Ok({ Message = "Learning process completed"; Level = "info" } :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing learn request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing learn request" |}) :> IActionResult
+        }
+
+    /// <summary>
+    /// Show learning state and metrics
+    /// </summary>
+    [<HttpGet("show-learning/{projectPath}")>]
+    member this.ShowLearning(projectPath: string) : Task<IActionResult> =
+        task {
+            try
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "show-learning" $"Show learning for project {projectPath}" (Some projectPath)
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for show-learning request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing show-learning request for project: {ProjectPath}", projectPath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Samay.Brain.CommandHandler.createCommandContext config projectPath "show-learning"
+                        let! action = SlashCommands.handleShowLearningCommand context
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | _ ->
+                            return this.Ok({ Message = "Learning state retrieved"; Level = "info" } :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing show-learning request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing show-learning request" |}) :> IActionResult
+        }
+
+    /// <summary>
+    /// Clear learning data
+    /// </summary>
+    [<HttpPost("clear-learning")>]
+    member this.ClearLearning([<FromBody>] request: ClearLearningRequest) : Task<IActionResult> =
+        task {
+            try
+                // Basic security validation
+                let userId = "anonymous"
+                let validationResult = Security.validateUserRequest securitySettings (LoggerAdapter.createBrainLogger logger) userId "clear-learning" $"Clear learning for project {request.ProjectPath}" (Some request.ProjectPath)
+                
+                match validationResult with
+                | Security.Invalid reason ->
+                    logger.LogWarning("Security validation failed for clear-learning request: {Reason}", reason)
+                    return this.BadRequest({| error = reason |}) :> IActionResult
+                | Security.Valid ->
+                    match Security.checkRateLimit rateLimiter userId with
+                    | Security.Invalid reason ->
+                        logger.LogWarning("Rate limit exceeded for user: {UserId}", userId)
+                        return this.StatusCode(429, {| error = reason |}) :> IActionResult
+                    | Security.Valid ->
+                        logger.LogInformation("Processing clear-learning request for project: {ProjectPath}", request.ProjectPath)
+                        
+                        let brainLogger = LoggerAdapter.createBrainLogger logger
+                        let context = Samay.Brain.CommandHandler.createCommandContext config request.ProjectPath "clear-learning"
+                        let! action = SlashCommands.handleClearLearningCommand context
+                        
+                        match action.ActionType with
+                        | ActionType.DisplayMessage ->
+                            let payload = action.Payload :?> DisplayMessagePayload
+                            return this.Ok({ Message = payload.Message; Level = payload.Level } :> obj) :> IActionResult
+                        | _ ->
+                            return this.Ok({ Message = "Learning data cleared successfully"; Level = "info" } :> obj) :> IActionResult
+            with
+            | ex ->
+                logger.LogError(ex, "Error processing clear-learning request")
+                return this.StatusCode(500, {| error = "Internal server error occurred while processing clear-learning request" |}) :> IActionResult
         }
