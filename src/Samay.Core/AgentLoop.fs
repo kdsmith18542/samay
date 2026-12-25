@@ -78,12 +78,12 @@ module AgentLoop =
         let sb = StringBuilder()
         sb.AppendLine("You are Samay, a careful local-first software engineering agent.") |> ignore
         sb.AppendLine("You work inside a single project workspace and use tools to inspect and modify it.") |> ignore
-        sb.AppendLine()
+        sb.AppendLine() |> ignore
         sb.AppendLine("Rules:") |> ignore
         sb.AppendLine("- Use tools rather than guessing about file contents.") |> ignore
         sb.AppendLine("- Read a file before editing it.") |> ignore
         sb.AppendLine("- Keep answers concise and grounded in tool output.") |> ignore
-        sb.AppendLine()
+        sb.AppendLine() |> ignore
         sb.AppendLine("Available tools:") |> ignore
         if tools.IsEmpty then
             sb.AppendLine("- (no tools available)") |> ignore
@@ -94,11 +94,11 @@ module AgentLoop =
                     |> List.map (fun p -> sprintf "%s%s: %s" p.Name (if p.Required then "" else " (optional)") p.Description)
                     |> String.concat "; "
                 sb.AppendLine(sprintf "- %s(%s) - %s" t.Name args t.Description) |> ignore
-        sb.AppendLine()
+        sb.AppendLine() |> ignore
         sb.AppendLine("""To call a tool, reply with ONLY one JSON object, for example: {"tool":"fs_read","arguments":{"path":"README.md"}}""") |> ignore
         sb.AppendLine("When you can answer without another tool call, reply with plain text and do not include a tool JSON object.") |> ignore
         if not (String.IsNullOrEmpty memoryContext) then
-            sb.AppendLine()
+            sb.AppendLine() |> ignore
             sb.AppendLine("Relevant project memory (use it if useful, do not quote blindly):") |> ignore
             sb.AppendLine(memoryContext) |> ignore
         sb.ToString()

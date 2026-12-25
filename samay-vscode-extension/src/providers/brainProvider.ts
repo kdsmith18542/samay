@@ -34,10 +34,11 @@ export class SamayBrainProvider implements vscode.TreeDataProvider<BrainStatsIte
     getChildren(element?: BrainStatsItem): Thenable<BrainStatsItem[]> {
         if (!element) {
             return Promise.resolve([
-                new BrainStatsItem('Interactions', this.stats.interactions || 0, 'Chat messages stored'),
-                new BrainStatsItem('Curated Code', this.stats.curatedCode || 0, 'Code snippets saved'),
-                new BrainStatsItem('Tracked Issues', this.stats.trackedIssues || 0, 'Issues being monitored'),
-                new BrainStatsItem('Project Index', this.stats.projectIndex || 0, 'Files indexed')
+                new BrainStatsItem('Memories', this.stats.memories || 0, 'Stored in the Brain'),
+                new BrainStatsItem('Project Index', this.stats.projectIndexed || 0, 'Files indexed'),
+                new BrainStatsItem('Code Chunks', this.stats.projectChunks || 0, 'Large-file chunks indexed'),
+                new BrainStatsItem('Workflows', this.stats.workflows || 0, 'Recorded solutions'),
+                new BrainStatsItem('Failures', this.stats.failures || 0, 'Recorded failed attempts')
             ]);
         }
         return Promise.resolve([]);

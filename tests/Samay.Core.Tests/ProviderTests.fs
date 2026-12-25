@@ -33,7 +33,7 @@ let ``OpenAiCompatibleClient posts OpenAI format and parses content`` () : Task 
     let mutable capturedUri : Uri = null
     let mutable capturedAuth : string = null
     let mutable capturedBody : string = null
-    let handler = StubHandler(fun req ->
+    let handler = new StubHandler(fun req ->
         capturedUri <- req.RequestUri
         capturedAuth <- if isNull req.Headers.Authorization then null else req.Headers.Authorization.ToString()
         capturedBody <- req.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -52,7 +52,7 @@ let ``OpenAiCompatibleClient posts OpenAI format and parses content`` () : Task 
 
 [<Fact>]
 let ``OpenAiCompatibleClient throws ProviderException on HTTP error`` () : Task = task {
-    let handler = StubHandler(fun _ -> jsonResponse HttpStatusCode.InternalServerError "boom")
+    let handler = new StubHandler(fun _ -> jsonResponse HttpStatusCode.InternalServerError "boom")
     let client = new HttpClient(handler)
     let llm = OpenAiCompatibleClient("http://localhost:8080/v1", "m", httpClient = client) :> ILLMClient
     let! ex = Assert.ThrowsAsync<ProviderException>(fun () -> llm.CompleteAsync(chatRequest, CancellationToken.None))
@@ -62,7 +62,7 @@ let ``OpenAiCompatibleClient throws ProviderException on HTTP error`` () : Task 
 [<Fact>]
 let ``AnthropicClient splits system prompt and parses text blocks`` () : Task = task {
     let mutable capturedBody : string = null
-    let handler = StubHandler(fun req ->
+    let handler = new StubHandler(fun req ->
         capturedBody <- req.Content.ReadAsStringAsync().GetAwaiter().GetResult()
         jsonResponse HttpStatusCode.OK """{"model":"claude-test","content":[{"type":"text","text":"hello "},{"type":"text","text":"world"}]}""")
     let client = new HttpClient(handler)
@@ -75,7 +75,7 @@ let ``AnthropicClient splits system prompt and parses text blocks`` () : Task = 
 
 [<Fact>]
 let ``HttpEmbeddingClient parses and orders embeddings`` () : Task = task {
-    let handler = StubHandler(fun _ ->
+    let handler = new StubHandler(fun _ ->
         jsonResponse HttpStatusCode.OK """{"data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}""")
     let client = new HttpClient(handler)
     let embedder = HttpEmbeddingClient("http://localhost:8003/v1", "embed-model", 2, httpClient = client) :> IEmbeddingClient

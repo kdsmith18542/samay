@@ -41,15 +41,17 @@ let private baseConfig (workspace: string) : SamayConfig =
                 AllowShell = false
         } }
 
-let private buildAgent (cfg: SamayConfig) : SamayAgent =
+let private buildAgentWith (cfg: SamayConfig) (llm: ILLMClient) : SamayAgent =
     let store = SqliteMemoryStore(cfg.DbPath, HashEmbedder() :> IEmbeddingClient)
     let memory = store :> IMemoryStore
     let learning = store :> ILearningStore
     let audit = store :> IAuditLog
     memory.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
-    let llm = MockLlmClient.Final("API answer: 42") :> ILLMClient
     let tools = ToolRegistry(DefaultTools.forPolicy false false @ MemoryTools.create memory learning)
     SamayAgent.createWith cfg llm memory learning audit tools
+
+let private buildAgent (cfg: SamayConfig) : SamayAgent =
+    buildAgentWith cfg (MockLlmClient.Final("API answer: 42") :> ILLMClient)
 
 let private withServer (cfg: SamayConfig) (agent: SamayAgent) (test: string -> HttpClient -> Task) : Task = task {
     let app = Server.createApp cfg agent (Some "http://127.0.0.1:0")
@@ -211,4 +213,76 @@ let ``workflows and failures endpoints work`` () : Task =
         let! listResp = getWithKey client (baseUrl + "/api/failures?projectId=p1") "test-key"
         let! listBody = listResp.Content.ReadAsStringAsync()
         Assert.Contains("Nope", listBody)
+    })
+
+[<Fact>]
+let ``code explain endpoint returns agent output and validates input`` () : Task =
+    let workspace = tempDir "code-explain"
+    let cfg = baseConfig workspace
+    let agent = buildAgent cfg
+    withServer cfg agent (fun baseUrl client -> task {
+        let body = """{"code":"let x = 1","language":"fsharp","filePath":"a.fs"}"""
+        let! resp = postJson client (baseUrl + "/api/code/explain") (Some "test-key") body
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode)
+        let! text = resp.Content.ReadAsStringAsync()
+        Assert.Contains("\"result\":\"API answer: 42\"", text)
+        Assert.Contains("\"succeeded\":true", text)
+
+        let! bad = postJson client (baseUrl + "/api/code/explain") (Some "test-key") """{}"""
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode)
+    })
+
+[<Fact>]
+let ``code refactor and generate extract fenced code blocks`` () : Task =
+    let workspace = tempDir "code-fence"
+    let cfg = baseConfig workspace
+    let fenced = MockLlmClient.Final("Here you go:\n```python\nprint(1)\n```\n") :> ILLMClient
+    let agent = buildAgentWith cfg fenced
+    withServer cfg agent (fun baseUrl client -> task {
+        let! refactor = postJson client (baseUrl + "/api/code/refactor") (Some "test-key") """{"code":"print( 1 )","language":"python"}"""
+        Assert.Equal(HttpStatusCode.OK, refactor.StatusCode)
+        let! refactorText = refactor.Content.ReadAsStringAsync()
+        Assert.Contains("\"result\":\"print(1)\"", refactorText)
+
+        let! generated = postJson client (baseUrl + "/api/code/generate") (Some "test-key") """{"prompt":"print one","language":"python"}"""
+        let! generatedText = generated.Content.ReadAsStringAsync()
+        Assert.Contains("\"result\":\"print(1)\"", generatedText)
+    })
+
+[<Fact>]
+let ``code scan endpoint returns static findings`` () : Task =
+    let workspace = tempDir "code-scan"
+    File.WriteAllText(Path.Combine(workspace, "bad.ts"), "// TODO: fix this\nconst x = eval(input);\nconsole.log('debug');\n")
+    let cfg = baseConfig workspace
+    let agent = buildAgent cfg
+    withServer cfg agent (fun baseUrl client -> task {
+        let! resp = postJson client (baseUrl + "/api/code/scan") (Some "test-key") """{"filePath":"bad.ts"}"""
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode)
+        let! text = resp.Content.ReadAsStringAsync()
+        Assert.Contains("TODO", text)
+        Assert.Contains("eval", text)
+        Assert.Contains("\"count\":3", text)
+    })
+
+[<Fact>]
+let ``code index endpoint indexes files into memory and stats reflect it`` () : Task =
+    let workspace = tempDir "code-index"
+    File.WriteAllText(Path.Combine(workspace, "hello.fs"), "module Hello\n\nlet world = \"SQLite WAL mode\"\n")
+    let cfg = baseConfig workspace
+    let agent = buildAgent cfg
+    withServer cfg agent (fun baseUrl client -> task {
+        let! indexResp = postJson client (baseUrl + "/api/code/index") (Some "test-key") """{"projectId":"idx"}"""
+        Assert.Equal(HttpStatusCode.OK, indexResp.StatusCode)
+        let! indexText = indexResp.Content.ReadAsStringAsync()
+        Assert.Contains("\"filesIndexed\":1", indexText)
+
+        let! searchResp = postJson client (baseUrl + "/api/memory/search") (Some "test-key") """{"projectId":"idx","query":"WAL mode"}"""
+        let! searchText = searchResp.Content.ReadAsStringAsync()
+        Assert.Contains("hello.fs", searchText)
+
+        let! statsResp = getWithKey client (baseUrl + "/api/stats") "test-key"
+        Assert.Equal(HttpStatusCode.OK, statsResp.StatusCode)
+        let! statsText = statsResp.Content.ReadAsStringAsync()
+        Assert.Contains("\"projectIndexed\":1", statsText)
+        Assert.Contains("\"memories\":1", statsText)
     })

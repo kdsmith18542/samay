@@ -60,6 +60,99 @@ module Server =
         | Some s when nonEmpty s -> s.Trim()
         | _ -> fallback
 
+    let private allowedRoots (config: SamayConfig) =
+        if config.Server.AllowedRoots.IsEmpty then [ Directory.GetCurrentDirectory() ]
+        else config.Server.AllowedRoots
+
+    let private resolveWorkDir (config: SamayConfig) (workingDirectory: string option) : Result<string, string> =
+        match workingDirectory with
+        | Some wd when nonEmpty wd -> Policy.resolveWithinRoots (allowedRoots config) wd
+        | _ -> Ok (List.head (allowedRoots config))
+
+    let private projectIdFor (explicitId: string option) (workDir: string) =
+        match explicitId with
+        | Some p when nonEmpty p -> p.Trim()
+        | _ ->
+            let name = Path.GetFileName(workDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            if String.IsNullOrWhiteSpace name then "default" else name
+
+    /// Extract the first fenced code block from a model response (falls back to trimmed text).
+    let internal extractCodeBlock (text: string) : string =
+        if String.IsNullOrWhiteSpace text then ""
+        else
+            let start = text.IndexOf("```", StringComparison.Ordinal)
+            if start < 0 then text.Trim()
+            else
+                let afterOpen = text.IndexOf('\n', start)
+                if afterOpen < 0 then text.Trim()
+                else
+                    let close = text.IndexOf("```", afterOpen + 1, StringComparison.Ordinal)
+                    if close < 0 then text.Trim()
+                    else text.Substring(afterOpen + 1, close - afterOpen - 1).Trim()
+
+    let private buildCodePrompt (kind: string) (body: CodeTaskBody) : Result<string, string> =
+        let lang = trimmedOr "text" body.Language
+        let code = body.Code |> Option.defaultValue ""
+        let prompt = body.Prompt |> Option.defaultValue ""
+        let fileLabel =
+            match body.FilePath with
+            | Some f when nonEmpty f -> sprintf " (file: %s)" f
+            | _ -> ""
+        match kind with
+        | "explain" ->
+            if String.IsNullOrWhiteSpace code then Error "code is required"
+            else Ok (sprintf "Explain the following %s code%s. Describe what it does, its inputs and outputs, and any important details. Be concise.\n\n```%s\n%s\n```" lang fileLabel lang code)
+        | "refactor" ->
+            if String.IsNullOrWhiteSpace code then Error "code is required"
+            else Ok (sprintf "Refactor the following %s code for clarity, correctness and maintainability without changing its behavior. Return ONLY the complete refactored code in a single fenced code block, with no commentary.\n\n```%s\n%s\n```" lang lang code)
+        | "review" ->
+            if String.IsNullOrWhiteSpace code then Error "code is required"
+            else Ok (sprintf "Review the following %s code%s. List concrete issues, risks and suggestions concisely.\n\n```%s\n%s\n```" lang fileLabel lang code)
+        | "generate" ->
+            if String.IsNullOrWhiteSpace prompt then Error "prompt is required"
+            else Ok (sprintf "Write %s code that implements the following request. Return ONLY the code in a single fenced code block.\n\nRequest: %s" lang prompt)
+        | "docstring" ->
+            if String.IsNullOrWhiteSpace code then Error "code is required"
+            else Ok (sprintf "Write a concise documentation comment/docstring for the following %s code. Return ONLY the documentation comment.\n\n```%s\n%s\n```" lang lang code)
+        | _ -> Error (sprintf "Unknown code task: %s" kind)
+
+    let private runCodeTask (config: SamayConfig) (agent: SamayAgent) (kind: string) (ctx: HttpContext) : Task = task {
+        let! bodyOpt = readBody<CodeTaskBody> ctx
+        match bodyOpt with
+        | None -> do! writeJson ctx 400 (box {| error = "Invalid JSON body" |})
+        | Some body ->
+            match buildCodePrompt kind body with
+            | Error e -> do! writeJson ctx 400 (box {| error = e |})
+            | Ok prompt ->
+                match resolveWorkDir config body.WorkingDirectory with
+                | Error e -> do! writeJson ctx 400 (box {| error = e |})
+                | Ok workDir ->
+                    let projectId = projectIdFor body.ProjectId workDir
+                    let request = {
+                        ProjectId = projectId
+                        Prompt = prompt
+                        MaxSteps = body.MaxSteps |> Option.defaultValue (min 4 config.Agent.MaxSteps)
+                        UseMemory = config.Agent.UseMemory
+                        WorkingDirectory = Some workDir
+                        AllowWrite = false
+                        AllowShell = false
+                    }
+                    let! result = agent.RunAsync(request, (fun _ -> ()), ctx.RequestAborted)
+                    let raw = if result.Succeeded then result.Answer else ""
+                    let extracted =
+                        if not result.Succeeded then ""
+                        elif kind = "refactor" || kind = "generate" then extractCodeBlock raw
+                        else raw
+                    let response : CodeTaskResponse = {
+                        Result = extracted
+                        Raw = raw
+                        Succeeded = result.Succeeded
+                        Model = result.Model
+                        Error = result.Error
+                    }
+                    do! writeJson ctx (if result.Succeeded then 200 else 500) (box response)
+    }
+
     /// Build the ASP.NET Core application from configuration and an agent instance.
     let createApp (config: SamayConfig) (agent: SamayAgent) (urls: string option) : WebApplication =
         let authRequired = Auth.isAuthRequired config
@@ -288,6 +381,76 @@ module Server =
                 let limit = queryInt ctx "limit" 100
                 let! events = agent.Audit.ListAsync(limit, ctx.RequestAborted)
                 do! writeJson ctx 200 (box events)
+            } :> Task))) |> ignore
+
+        // ---- Code assist endpoints (text in -> text out, no file writes) ----
+        for kind in [ "explain"; "refactor"; "review"; "generate"; "docstring" ] do
+            let taskKind = kind
+            app.MapPost("/api/code/" + taskKind, RequestDelegate(fun ctx -> runCodeTask config agent taskKind ctx)) |> ignore
+
+        app.MapPost("/api/code/scan", RequestDelegate(fun ctx ->
+            (task {
+                let! bodyOpt = readBody<CodeScanBody> ctx
+                match bodyOpt with
+                | Some body when nonEmpty body.FilePath ->
+                    match resolveWorkDir config body.WorkingDirectory with
+                    | Error e -> do! writeJson ctx 400 (box {| error = e |})
+                    | Ok workDir ->
+                        match CodeScan.scanFile workDir body.FilePath with
+                        | Error e -> do! writeJson ctx 400 (box {| error = e |})
+                        | Ok findings ->
+                            let issues : ScanIssueDto list =
+                                findings
+                                |> List.map (fun f -> {
+                                    IssueType = f.Type
+                                    Line = f.Line
+                                    Column = f.Column
+                                    Message = f.Message
+                                    Suggestion = f.Suggestion
+                                    Severity = f.Severity
+                                })
+                            do! writeJson ctx 200 (box {| issues = issues; count = issues.Length |})
+                | _ -> do! writeJson ctx 400 (box {| error = "filePath is required" |})
+            } :> Task))) |> ignore
+
+        app.MapPost("/api/code/index", RequestDelegate(fun ctx ->
+            (task {
+                let! bodyOpt = readBody<CodeIndexBody> ctx
+                match bodyOpt with
+                | None -> do! writeJson ctx 400 (box {| error = "Invalid JSON body" |})
+                | Some body ->
+                    let target =
+                        match body.ProjectPath with
+                        | Some p when nonEmpty p -> resolveWorkDir config (Some p)
+                        | _ -> resolveWorkDir config None
+                    match target with
+                    | Error e -> do! writeJson ctx 400 (box {| error = e |})
+                    | Ok root when not (Directory.Exists root) ->
+                        do! writeJson ctx 400 (box {| error = sprintf "Project path not found: %s" root |})
+                    | Ok root ->
+                        let projectId = projectIdFor body.ProjectId root
+                        let maxFiles =
+                            body.MaxFiles
+                            |> Option.defaultValue 500
+                            |> fun n -> max 1 (min n 5000)
+                        let! result = ProjectIndexer.indexProjectAsync agent.Memory projectId root maxFiles ctx.RequestAborted
+                        do! writeJson ctx 200 (box result)
+            } :> Task))) |> ignore
+
+        app.MapGet("/api/stats", RequestDelegate(fun ctx ->
+            (task {
+                let! memories = agent.Memory.RecentAsync(None, 1000000, ctx.RequestAborted)
+                let! workflows = agent.Learning.SearchWorkflowsAsync("", None, 1000000, ctx.RequestAborted)
+                let! failures = agent.Learning.ListFailuresAsync(None, 1000000, ctx.RequestAborted)
+                let byKind = memories |> List.countBy (fun m -> m.Kind) |> Map.ofList
+                let stats : StatsResponse = {
+                    Memories = memories.Length
+                    Workflows = workflows.Length
+                    Failures = failures.Length
+                    ProjectIndexed = byKind |> Map.tryFind "project-index" |> Option.defaultValue 0
+                    ProjectChunks = byKind |> Map.tryFind "code-chunk" |> Option.defaultValue 0
+                }
+                do! writeJson ctx 200 (box stats)
             } :> Task))) |> ignore
 
         app

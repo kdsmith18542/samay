@@ -6,7 +6,7 @@
   "publisher": "samay-team",
   "repository": {
     "type": "git",
-    "url": "https://github.com/samay-team/samay-vscode-extension.git"
+    "url": "https://gitlab.com/grywrm1337/samay.git"
   },
   "engines": {
     "vscode": "^1.74.0"
@@ -222,42 +222,17 @@
         "samay.backendUrl": {
           "type": "string",
           "default": "http://localhost:5000",
-          "description": "URL for Samay backend bridge"
-        },
-        "samay.llmUrl": {
-          "type": "string",
-          "default": "http://localhost:8080",
-          "description": "URL for LLM service"
-        },
-        "samay.embeddingsUrl": {
-          "type": "string",
-          "default": "http://localhost:8003",
-          "description": "URL for embeddings service"
-        },
-        "samay.chromaUrl": {
-          "type": "string",
-          "default": "http://localhost:8000",
-          "description": "URL for ChromaDB service"
+          "description": "URL for the Samay API server (samay serve)"
         },
         "samay.apiKey": {
           "type": "string",
           "default": "",
-          "description": "API key for embeddings service authentication"
-        },
-        "samay.llmApiKey": {
-          "type": "string",
-          "default": "llama-3.2-3b-claude-3.7-sonnet-reasoning-distilled",
-          "description": "LLM model name/API key for local LLM service"
-        },
-        "samay.openaiApiKey": {
-          "type": "string",
-          "default": "",
-          "description": "OpenAI API key (optional, falls back to local LLM if not provided)"
+          "description": "Samay API key sent as X-API-Key (leave empty for loopback servers without auth)"
         },
         "samay.enableRealTimeMonitoring": {
           "type": "boolean",
           "default": true,
-          "description": "Enable real-time status monitoring via WebSocket"
+          "description": "Poll the Samay backend health endpoint for status updates"
         },
         "samay.autoScanOnSave": {
           "type": "boolean",
@@ -356,7 +331,6 @@
     "typescript": "^5.4.0"
   },
   "dependencies": {
-    "@microsoft/signalr": "^8.0.7",
     "axios": "^1.10.0"
   }
 }

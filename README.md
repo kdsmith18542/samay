@@ -55,17 +55,17 @@ src/
   Samay.Core/        domain model, ports, config, agent loop, task engine, tool registry   (NuGet: Samay.Core)
   Samay.Memory/      SQLite store, hybrid search, workflows, failures, audit, hash embedder (NuGet: Samay.Memory)
   Samay.Providers/   OpenAI-compatible / Anthropic / mock LLM clients, HTTP embeddings     (NuGet: Samay.Providers)
-  Samay.Tools/       workspace-confined file tools, read-only git, opt-in shell            (NuGet: Samay.Tools)
-  Samay.Agent/       composition root + memory tools                                       (NuGet: Samay.Agent)
+  Samay.Tools/       workspace-confined file tools, read-only git, opt-in shell, static scan (NuGet: Samay.Tools)
+  Samay.Agent/       composition root, memory tools, project indexer & code chunking       (NuGet: Samay.Agent)
   Samay.Mcp/         MCP server core (JSON-RPC 2.0 over stdio)                              (NuGet: Samay.Mcp)
   Samay.Api/         local-first HTTP API                                                   (NuGet: Samay.Api)
   Samay.Cli/         `samay` CLI (dotnet tool)                                              (NuGet: Samay.Cli)
 tests/
-  Samay.Core.Tests/  agent loop, task engine, config, tools, providers
+  Samay.Core.Tests/  agent loop, task engine, config, tools, providers, code scan, project indexer
   Samay.Memory.Tests/ store, hybrid ranking, workflows, failures, audit
   Samay.Mcp.Tests/   MCP protocol session (initialize, tools/list, tools/call, errors)
   Samay.Api.Tests/   live Kestrel tests: auth, audit, workspace confinement, endpoints
-samay-vscode-extension/   original VS Code extension (being migrated to the new API)
+samay-vscode-extension/   VS Code extension, migrated to the new API (ask, code tasks, scan, index, stats)
 legacy/                   pre-modular snapshot for reference only (not built)
 docs/                     architecture and guides
 ```
@@ -74,7 +74,7 @@ docs/                     architecture and guides
 
 ## Quick start
 
-Prerequisites: **.NET 10 SDK** (no Docker, no GPU, no external services required).
+Prerequisites: **.NET 11 SDK** (no Docker, no GPU, no external services required).
 
 ```bash
 dotnet build Samay.sln
@@ -127,7 +127,7 @@ Or without installing the tool:
   "mcpServers": {
     "samay": {
       "command": "dotnet",
-      "args": ["/path/to/samay/src/Samay.Cli/bin/Release/net10.0/samay.dll", "mcp", "--db", "/home/you/.samay/samay.db"]
+      "args": ["/path/to/samay/src/Samay.Cli/bin/Release/net11.0/samay.dll", "mcp", "--db", "/home/you/.samay/samay.db"]
     }
   }
 }
@@ -210,6 +210,10 @@ Endpoints:
 | POST | `/api/workflows/search` | search workflows |
 | POST | `/api/failures` / GET `/api/failures` | record/list failures |
 | POST | `/api/context` | combined memory + workflow context bundle |
+| POST | `/api/code/{explain,refactor,review,generate,docstring}` | code-assist tasks via the agent (text in → text out, no file writes) |
+| POST | `/api/code/scan` | deterministic static scan for TODO/FIXME/eval/console.log/debugger (`filePath`) |
+| POST | `/api/code/index` | index a project into memory (`projectPath`, `projectId`, `maxFiles`) + chunk large files |
+| GET | `/api/stats` | counts: memories, workflows, failures, project-index entries, code chunks |
 | GET | `/api/audit` | audit trail (`limit`) |
 
 Example:
@@ -225,8 +229,26 @@ curl -s -X POST http://127.0.0.1:5000/api/agent/ask \
 ```
 
 CLI reference: `samay --help`. Other commands: `samay memory add|search|recent|get|delete`,
-`samay workflows search|record`, `samay failures list|record`, `samay doctor`, `samay init`,
+`samay index [--project dir] [--project-id id] [--max-files n]`, `samay workflows search|record`,
+`samay failures list|record`, `samay doctor`, `samay init`,
 `samay ask "<prompt>" [--project dir] [--mock] [--max-steps n]`.
+
+### VS Code extension
+
+The extension (`samay-vscode-extension/`) now targets the modular API. Build it with:
+
+```bash
+cd samay-vscode-extension
+npm ci
+npm run compile        # or `npx tsc -p ./ --noEmit` to type-check
+```
+
+Settings: `samay.backendUrl` (default `http://localhost:5000`) and `samay.apiKey` (sent as `X-API-Key`;
+leave empty if your server runs on loopback without keys). Chat uses `/api/agent/ask`; Explain/Refactor/
+Review/Generate/Docstring use `/api/code/*`; scan-on-save uses `/api/code/scan`; Index Project uses
+`/api/code/index`; Brain stats use `/api/stats`. The legacy SignalR hub and issue-tracking endpoints
+were removed server-side, so the extension polls `/health` for connectivity and the Issues panel stays
+empty until issue workflows land (see roadmap).
 
 ---
 
@@ -265,22 +287,27 @@ works even with small local models that lack native function calling.
 
 ## Current status and roadmap
 
-Working today (covered by 48 automated tests):
+Working today (covered by 60 automated tests on **.NET 11**):
 
 - Core agent loop with memory retrieval, tool calls, step limits, audit hooks and offline/mock providers
 - SQLite Brain: memories, hybrid vector+lexical search, workflows, failures, audit log, WAL mode
 - MCP server (A) with 10 tools over stdio; verified by a full protocol session test
 - Local API (D) with auth, audit, allowed roots, offline enforcement, memory/workflow/failure/agent endpoints
-- CLI: `mcp`, `ask`, `memory`, `workflows`, `failures`, `serve`, `doctor`, `init`
+- Code assist endpoints + deterministic static scanner + project indexing/code chunking (idempotent, deterministic ids)
+- CLI: `mcp`, `ask`, `index`, `memory`, `workflows`, `failures`, `serve`, `doctor`, `init`
 - Sandboxed file tools, read-only git tool, opt-in shell tool, task engine
+- VS Code extension migrated to the modular API (health, chat, code tasks, scan, index, stats)
 
-Next milestones:
+Roadmap (updated):
 
-1. Migrate the VS Code extension (`samay-vscode-extension/`) from the legacy `/api/agent/*` contract to the new API.
-2. Port the most valuable legacy modules from `legacy/Samay.Brain`: project indexing & code chunking, rule engine, issue/plan workflows, git diff/apply, optional ChromaDB adapter.
+1. ~~Migrate the VS Code extension to the new API~~ — done (legacy SignalR hub replaced by health polling;
+   issue/task panels await the issue-workflow module).
+2. Port the remaining valuable legacy modules: ~~project indexing & code chunking~~ (done),
+   ~~static scan~~ (done); remaining: rule engine, issue/plan workflows, git diff/apply, optional ChromaDB adapter.
 3. MCP client support in `Samay.Mcp` (consume external MCP servers as agent tools) and optional HTTP/SSE transport.
-4. `dotnet pack` signing/publishing of the B packages; multi-target `net8.0;net10.0` if needed by consumers.
-5. Deployment recipes for air-gapped installs (offline `nuget` folder, local model server, systemd units).
+4. `dotnet pack` signing/publishing of the B packages to a NuGet feed; multi-target `net8.0;net11.0` if needed.
+5. Air-gapped deployment recipes — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (offline NuGet folder,
+   local model server, systemd units, security checklist).
 
 ## License
 

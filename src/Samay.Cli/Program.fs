@@ -21,6 +21,7 @@ Commands:
   mcp        Run the MCP memory server over stdio (product A: Brain for Claude Code/OpenCode/Cline)
   ask        Run the agent on a prompt (product B toolkit via CLI)
   memory     Manage project memory: add | search | recent | get | delete
+  index      Index a project into the Brain: index [--project <dir>] [--project-id <id>]
   workflows  Search recorded workflows: workflows search <query>
   failures   List recorded failures: failures list
   serve      Start the local HTTP API with auth + audit (product D)
@@ -68,7 +69,7 @@ let private parseArgs (argv: string[]) : ParsedArgs =
             "--config"; "--data-dir"; "--db"; "--project"; "--project-id"; "--max-steps"
             "--kind"; "--tags"; "--limit"; "--importance"; "--port"; "--bind"; "--api-key"
             "--urls"; "--title"; "--description"; "--plan"; "--result"; "--error"; "--attempt"
-            "--query"; "--content"
+            "--query"; "--content"; "--max-files"
         ]
     let boolFlags =
         set [
@@ -403,6 +404,35 @@ let private runFailures (p: ParsedArgs) : Task<int> = task {
         return 1
 }
 
+let private runIndex (p: ParsedArgs) : Task<int> = task {
+    try
+        let config = loadConfig p
+        let store, _embedder = SamayAgent.createStore config
+        let root =
+            flagOpt "--project" p
+            |> Option.map Path.GetFullPath
+            |> Option.defaultValue (Directory.GetCurrentDirectory())
+        if not (Directory.Exists root) then
+            eprintfn "Project directory not found: %s" root
+            return 2
+        else
+            let projectId =
+                match flagOpt "--project-id" p with
+                | Some id when not (String.IsNullOrWhiteSpace id) -> id.Trim()
+                | _ ->
+                    let name = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                    if String.IsNullOrWhiteSpace name then "default" else name
+            let maxFiles = flagInt "--max-files" p |> Option.defaultValue 500
+            let! result = ProjectIndexer.indexProjectAsync (store :> IMemoryStore) projectId root maxFiles CancellationToken.None
+            if hasFlag "--json" p then printResultJson (box result)
+            else
+                printfn "Indexed %d files (%d chunks, %d symbols, %d skipped) into project '%s'" result.FilesIndexed result.ChunksIndexed result.SymbolsIndexed result.SkippedFiles result.ProjectId
+            return 0
+    with ex ->
+        eprintfn "Error: %s" ex.Message
+        return 1
+}
+
 // ---------------------------------------------------------------- serve / doctor / init
 
 let private runServe (p: ParsedArgs) : Task<int> = task {
@@ -485,6 +515,7 @@ let main argv =
                 | "mcp" -> runMcp p
                 | "ask" -> runAsk p
                 | "memory" -> runMemory p
+                | "index" -> runIndex p
                 | "workflows" -> runWorkflows p
                 | "failures" -> runFailures p
                 | "serve" -> runServe p

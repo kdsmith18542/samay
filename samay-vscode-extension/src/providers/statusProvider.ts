@@ -63,25 +63,21 @@ export class SamayStatusProvider implements vscode.TreeDataProvider<StatusItem> 
 
             // Service status
             if (this.serviceStatus) {
+                const backend = this.serviceStatus.backend;
                 items.push(new StatusItem(
-                    'Backend Bridge',
-                    this.serviceStatus.services.backend.healthy ? 'healthy' : 'unhealthy',
-                    this.serviceStatus.services.backend.url
+                    'Backend API',
+                    backend.healthy ? 'healthy' : 'unhealthy',
+                    `${backend.url}${backend.latency !== undefined ? ` (${backend.latency}ms)` : ''}`
                 ));
                 items.push(new StatusItem(
-                    'LLM Service',
-                    this.serviceStatus.services.llm.healthy ? 'healthy' : 'unhealthy',
-                    `${this.serviceStatus.services.llm.url} (${this.serviceStatus.services.llm.latency}ms)`
+                    'Provider',
+                    backend.healthy ? 'healthy' : 'unknown',
+                    `${this.serviceStatus.provider.kind} / ${this.serviceStatus.provider.model}${this.serviceStatus.provider.offline ? ' (offline)' : ''}`
                 ));
                 items.push(new StatusItem(
-                    'Embeddings Service',
-                    this.serviceStatus.services.embeddings.healthy ? 'healthy' : 'unhealthy',
-                    `${this.serviceStatus.services.embeddings.url} (${this.serviceStatus.services.embeddings.latency}ms)`
-                ));
-                items.push(new StatusItem(
-                    'ChromaDB',
-                    this.serviceStatus.services.chroma.healthy ? 'healthy' : 'unhealthy',
-                    `${this.serviceStatus.services.chroma.url} (${this.serviceStatus.services.chroma.latency}ms)`
+                    'Auth',
+                    this.serviceStatus.authRequired ? 'healthy' : 'unknown',
+                    this.serviceStatus.authRequired ? 'API key required' : 'Loopback (no auth)'
                 ));
             }
 

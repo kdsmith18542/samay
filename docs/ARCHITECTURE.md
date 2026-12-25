@@ -63,12 +63,14 @@ Schema:
 - `fs_read`, `fs_write` (requires `AllowWrite`), `fs_list`, `fs_search` — text file tools with size/output caps and skipped build/VCS directories.
 - `git` — read-only subset: `status`, `diff`, `log`, `branch`, `show`. Argument-list process invocation, no shell.
 - `shell` — requires `AllowShell`; `/bin/sh -c` (or `cmd /C`) with timeout, process-tree kill and output caps.
+- `CodeScan` — deterministic static scan of a workspace file (TODO/FIXME, debugger, eval, console.log, dangerouslySetInnerHTML, printStackTrace) returning typed findings with line/column/severity.
 - `DefaultTools.forPolicy allowWrite allowShell` filters the tool registry by policy.
 
 ### Samay.Agent
 - `SamayAgent` type + factory module: `SamayAgent.create config` builds the embedder, SQLite store, provider and tool registry from configuration, then exposes `AskAsync`, `RunAsync`, `BuildContextAsync`.
 - `SamayAgent.createWith` accepts explicit ports for tests/custom composition; `SamayAgent.createStore` is shared by MCP/CLI.
 - `MemoryTools` exposes `memory_store`, `memory_search`, `workflow_search` to the agent, scoped to `ToolContext.ProjectId`.
+- `ProjectIndexer.indexProjectAsync` walks a workspace (skipping VCS/build/dependency dirs), extracts symbols with per-language regexes, stores one `project-index` memory per text file with deterministic SHA-256-derived ids (re-indexing is idempotent), and stores `code-chunk` memories (120-line windows, 100-line step, max 10 per file) for large code files.
 - Offline enforcement lives here: `Offline=true` rejects non-loopback provider/embedding base URLs and the Anthropic provider.
 
 ### Samay.Mcp (product A)
@@ -81,10 +83,14 @@ Schema:
 - Middleware order: auth check (401 + audit) → endpoint → audit outcome. `/health` is open and not audited.
 - `Auth.isAuthRequired` = `RequireAuth` OR non-loopback bind OR any configured API key. API keys are compared with fixed-time equality; audit actors are SHA-256 key fingerprints.
 - `/api/agent/ask` confines `workingDirectory` to `Server.AllowedRoots` and derives the default project id from the workspace directory name.
+- Code assist endpoints (`/api/code/explain`, `refactor`, `review`, `generate`, `docstring`) wrap the agent with task-specific prompts and never write files or run shell (`AllowWrite=false`, `AllowShell=false`); `refactor`/`generate` extract the first fenced code block from the reply. `/api/code/scan` uses `CodeScan`, `/api/code/index` uses `ProjectIndexer` on an allowed root, `/api/stats` reports store counts.
 - Request DTOs are separate `[<CLIMutable>]` records (`Models.fs`); JSON uses `JsonFSharpConverter` with `WithSkippableOptionFields()` so omitted optional request fields deserialize to `None`.
 
+### VS Code extension
+`samay-vscode-extension/` was migrated from the legacy `/api/agent/*` + SignalR contract: `backendService.ts` speaks to the new REST API with `X-API-Key`, maps chat to `/api/agent/ask`, code actions to `/api/code/*`, scan/index to `/api/code/scan|index`, and stats to `/api/stats`; `webSocketService.ts` became a lightweight `/health` poller; issue-tracking and autonomous-mode UI helpers degrade gracefully until the issue-workflow module exists.
+
 ### Samay.Cli
-- Single `samay` dotnet tool that hosts all surfaces: `mcp`, `ask`, `memory`, `workflows`, `failures`, `serve`, `doctor`, `init`.
+- Single `samay` dotnet tool that hosts all surfaces: `mcp`, `ask`, `index`, `memory`, `workflows`, `failures`, `serve`, `doctor`, `init`.
 - Hand-rolled flag parser (supports `--flag value` and `--flag=value`, repeatable `--api-key`).
 - `--mock` switches the provider to the deterministic mock and forces offline mode, which makes end-to-end smoke tests possible without a model server.
 

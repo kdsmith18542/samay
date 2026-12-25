@@ -11,6 +11,7 @@
     <Compile Include="FileTools.fs" />
     <Compile Include="ShellTool.fs" />
     <Compile Include="GitTool.fs" />
+    <Compile Include="CodeScan.fs" />
     <Compile Include="DefaultTools.fs" />
   </ItemGroup>
 

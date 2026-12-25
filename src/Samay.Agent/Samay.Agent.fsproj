@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <Compile Include="MemoryTools.fs" />
+    <Compile Include="ProjectIndexer.fs" />
     <Compile Include="SamayAgent.fs" />
   </ItemGroup>
 
