@@ -107,7 +107,7 @@ export class SamayBackendService {
     }
 
     private getApiKey(): string {
-        return this.config.get('apiKey') || 'REMOVED-API-KEY-xxxxxxxxxxxxxxxx';
+        return this.config.get('apiKey') || '';
     }
 
     private getLlmApiKey(): string {

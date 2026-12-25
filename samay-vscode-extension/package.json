@@ -241,7 +241,7 @@
         },
         "samay.apiKey": {
           "type": "string",
-          "default": "REMOVED-API-KEY-xxxxxxxxxxxxxxxx",
+          "default": "",
           "description": "API key for embeddings service authentication"
         },
         "samay.llmApiKey": {

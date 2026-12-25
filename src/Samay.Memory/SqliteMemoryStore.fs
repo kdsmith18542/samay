@@ -1,0 +1,426 @@
+namespace Samay.Memory
+
+open System
+open System.IO
+open System.Text.Json
+open System.Threading
+open System.Threading.Tasks
+open Microsoft.Data.Sqlite
+open Samay.Core
+
+/// SQLite implementation of the memory, learning and audit ports.
+/// Hybrid search combines cosine similarity over embeddings with lexical coverage.
+type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
+
+    let connString =
+        SqliteConnectionStringBuilder(DataSource = dbPath, Cache = SqliteCacheMode.Shared).ToString()
+
+    let mutable initialized = false
+    let initLock = obj()
+
+    let openConn () =
+        let conn = new SqliteConnection(connString)
+        conn.Open()
+        conn
+
+    let encodeTags (tags: string list) = JsonSerializer.Serialize(tags)
+
+    let decodeTags (s: string) =
+        if String.IsNullOrWhiteSpace s then []
+        else
+            try
+                let v = JsonSerializer.Deserialize<string list>(s)
+                if isNull (box v) then [] else v
+            with _ -> []
+
+    let encodeEmbedding (v: float32 array) : byte[] =
+        let bytes = Array.zeroCreate<byte> (v.Length * 4)
+        for i in 0 .. v.Length - 1 do
+            let b = BitConverter.GetBytes v.[i]
+            Buffer.BlockCopy(b, 0, bytes, i * 4, 4)
+        bytes
+
+    let decodeEmbedding (bytes: byte[]) : float32 array =
+        if isNull bytes then [||]
+        else
+            let n = bytes.Length / 4
+            Array.init n (fun i -> BitConverter.ToSingle(bytes, i * 4))
+
+    let parseDate (s: string) =
+        DateTimeOffset.Parse(s, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind)
+
+    let formatDate (d: DateTimeOffset) = d.ToString("o")
+
+    let ensureInitialized () =
+        if not initialized then
+            lock initLock (fun () ->
+                if not initialized then
+                    let dir = Path.GetDirectoryName(Path.GetFullPath dbPath)
+                    if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
+                    use conn = openConn ()
+                    use cmd = conn.CreateCommand()
+                    cmd.CommandText <-
+                        """
+                        PRAGMA journal_mode=WAL;
+                        CREATE TABLE IF NOT EXISTS memories (
+                            Id TEXT PRIMARY KEY,
+                            ProjectId TEXT NOT NULL,
+                            Kind TEXT NOT NULL,
+                            Title TEXT NOT NULL,
+                            Content TEXT NOT NULL,
+                            Tags TEXT NOT NULL,
+                            Importance REAL NOT NULL,
+                            CreatedAt TEXT NOT NULL,
+                            Embedding BLOB
+                        );
+                        CREATE INDEX IF NOT EXISTS ix_memories_project ON memories(ProjectId);
+                        CREATE TABLE IF NOT EXISTS workflows (
+                            Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            ProjectId TEXT NOT NULL,
+                            Title TEXT NOT NULL,
+                            Description TEXT NOT NULL,
+                            Plan TEXT NOT NULL,
+                            Result TEXT NOT NULL,
+                            Tags TEXT NOT NULL,
+                            Verified INTEGER NOT NULL,
+                            CreatedAt TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS failures (
+                            Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            ProjectId TEXT NOT NULL,
+                            Title TEXT NOT NULL,
+                            Description TEXT NOT NULL,
+                            Error TEXT NOT NULL,
+                            Attempt TEXT NOT NULL,
+                            CreatedAt TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS audit_events (
+                            Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            Timestamp TEXT NOT NULL,
+                            Actor TEXT NOT NULL,
+                            Action TEXT NOT NULL,
+                            Resource TEXT NOT NULL,
+                            Outcome TEXT NOT NULL,
+                            Detail TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS schema_meta (
+                            Key TEXT PRIMARY KEY,
+                            Value TEXT NOT NULL
+                        );
+                        """
+                    cmd.ExecuteNonQuery() |> ignore
+                    use cmd2 = conn.CreateCommand()
+                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '1')"
+                    cmd2.ExecuteNonQuery() |> ignore
+                    initialized <- true)
+
+    let readMemory (reader: SqliteDataReader) : MemoryRecord =
+        {
+            Id = reader.GetString 0
+            ProjectId = reader.GetString 1
+            Kind = reader.GetString 2
+            Title = reader.GetString 3
+            Content = reader.GetString 4
+            Tags = decodeTags (reader.GetString 5)
+            Importance = reader.GetDouble 6
+            CreatedAt = parseDate (reader.GetString 7)
+        }
+
+    let readWorkflow (reader: SqliteDataReader) : WorkflowRecord =
+        {
+            Id = reader.GetInt64 0
+            ProjectId = reader.GetString 1
+            Title = reader.GetString 2
+            Description = reader.GetString 3
+            Plan = reader.GetString 4
+            Result = reader.GetString 5
+            Tags = decodeTags (reader.GetString 6)
+            Verified = reader.GetInt64 7 <> 0L
+            CreatedAt = parseDate (reader.GetString 8)
+        }
+
+    let readFailure (reader: SqliteDataReader) : FailureRecord =
+        {
+            Id = reader.GetInt64 0
+            ProjectId = reader.GetString 1
+            Title = reader.GetString 2
+            Description = reader.GetString 3
+            Error = reader.GetString 4
+            Attempt = reader.GetString 5
+            CreatedAt = parseDate (reader.GetString 6)
+        }
+
+    let readAudit (reader: SqliteDataReader) : AuditEvent =
+        {
+            Timestamp = parseDate (reader.GetString 0)
+            Actor = reader.GetString 1
+            Action = reader.GetString 2
+            Resource = reader.GetString 3
+            Outcome = reader.GetString 4
+            Detail = reader.GetString 5
+        }
+
+    member private _.EmbedOneAsync(text: string, ct: CancellationToken) : Task<float32 array> = task {
+        if String.IsNullOrWhiteSpace text then return [||]
+        else
+            try
+                let! vectors = embedder.EmbedAsync([ text ], ct)
+                return match vectors with
+                       | v :: _ -> v
+                       | [] -> [||]
+            with _ -> return [||]
+    }
+
+    member _.DbPath = dbPath
+
+    // -------------------- IMemoryStore --------------------
+
+    interface IMemoryStore with
+        member _.InitializeAsync(_ct) =
+            ensureInitialized ()
+            Task.FromResult(())
+
+        member this.StoreAsync(record, ct) = task {
+            ensureInitialized ()
+            let id = if String.IsNullOrWhiteSpace record.Id then Guid.NewGuid().ToString("N") else record.Id
+            let stored = {
+                record with
+                    Id = id
+                    Kind = if String.IsNullOrWhiteSpace record.Kind then "note" else record.Kind
+                    CreatedAt = if record.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else record.CreatedAt
+            }
+            let! embedding = this.EmbedOneAsync(stored.Title + "\n" + stored.Content, ct)
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <-
+                "INSERT OR REPLACE INTO memories (Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt, Embedding) VALUES ($id, $project, $kind, $title, $content, $tags, $importance, $created, $embedding)"
+            cmd.Parameters.AddWithValue("$id", stored.Id) |> ignore
+            cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
+            cmd.Parameters.AddWithValue("$kind", stored.Kind) |> ignore
+            cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
+            cmd.Parameters.AddWithValue("$content", stored.Content) |> ignore
+            cmd.Parameters.AddWithValue("$tags", encodeTags stored.Tags) |> ignore
+            cmd.Parameters.AddWithValue("$importance", stored.Importance) |> ignore
+            cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
+            cmd.Parameters.AddWithValue("$embedding", box (encodeEmbedding embedding)) |> ignore
+            let! _ = cmd.ExecuteNonQueryAsync(ct)
+            return stored
+        }
+
+        member _.GetAsync(id, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt, Embedding FROM memories WHERE Id = $id"
+            cmd.Parameters.AddWithValue("$id", id) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            if reader.Read() then return Some (readMemory reader) else return None
+        }
+
+        member this.SearchAsync(query, ct) = task {
+            ensureInitialized ()
+            let limit = if query.Limit > 0 then query.Limit else 10
+            let queryTokens = Text.tokenize query.Query
+            let! qvec = this.EmbedOneAsync(query.Query, ct)
+            let rows = ResizeArray<MemoryRecord * float32 array>()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let filters = ResizeArray<string>()
+            if query.ProjectId.IsSome then filters.Add "ProjectId = $project"
+            if query.Kind.IsSome then filters.Add "Kind = $kind"
+            let where = if filters.Count > 0 then " WHERE " + String.concat " AND " filters else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt, Embedding FROM memories" + where
+            match query.ProjectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            match query.Kind with
+            | Some k -> cmd.Parameters.AddWithValue("$kind", k) |> ignore
+            | None -> ()
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            while reader.Read() do
+                let record = readMemory reader
+                let emb = if reader.IsDBNull 8 then [||] else decodeEmbedding (reader.GetFieldValue<byte[]>(8))
+                rows.Add(record, emb)
+            let blankQuery = String.IsNullOrWhiteSpace query.Query
+            let hits =
+                rows
+                |> Seq.map (fun (record, emb) ->
+                    let lex =
+                        if queryTokens.IsEmpty then 0.0
+                        else Text.coverage queryTokens (record.Title + " " + record.Content + " " + String.concat " " record.Tags)
+                    let cos =
+                        if qvec.Length > 0 && emb.Length = qvec.Length then Vectors.cosine qvec emb
+                        else 0.0
+                    let score =
+                        if blankQuery then record.Importance
+                        elif cos > 0.0 then 0.6 * cos + 0.4 * lex + 0.05 * record.Importance
+                        else 0.7 * lex + 0.05 * record.Importance
+                    record, score, lex, cos)
+                |> Seq.filter (fun (_, _, lex, cos) -> blankQuery || lex > 0.0 || cos > 0.05)
+                |> Seq.sortByDescending (fun (_, score, _, _) -> score)
+                |> Seq.truncate limit
+                |> Seq.map (fun (record, score, lex, cos) ->
+                    { Record = record
+                      Score = score
+                      MatchedBy = if cos > 0.0 && lex > 0.0 then "hybrid" elif cos > 0.0 then "vector" else "lexical" })
+                |> List.ofSeq
+            return hits
+        }
+
+        member _.RecentAsync(projectId, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 20
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt, Embedding FROM memories" + filter + " ORDER BY CreatedAt DESC LIMIT $limit"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let results = ResizeArray<MemoryRecord>()
+            while reader.Read() do
+                results.Add(readMemory reader)
+            return List.ofSeq results
+        }
+
+        member _.DeleteAsync(id, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "DELETE FROM memories WHERE Id = $id"
+            cmd.Parameters.AddWithValue("$id", id) |> ignore
+            let! affected = cmd.ExecuteNonQueryAsync(ct)
+            return affected > 0
+        }
+
+    // -------------------- ILearningStore --------------------
+
+    interface ILearningStore with
+        member _.RecordWorkflowAsync(workflow, ct) = task {
+            ensureInitialized ()
+            let stored = {
+                workflow with
+                    CreatedAt = if workflow.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else workflow.CreatedAt
+            }
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <-
+                "INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt) VALUES ($project, $title, $description, $plan, $result, $tags, $verified, $created); SELECT last_insert_rowid();"
+            cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
+            cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
+            cmd.Parameters.AddWithValue("$description", stored.Description) |> ignore
+            cmd.Parameters.AddWithValue("$plan", stored.Plan) |> ignore
+            cmd.Parameters.AddWithValue("$result", stored.Result) |> ignore
+            cmd.Parameters.AddWithValue("$tags", encodeTags stored.Tags) |> ignore
+            cmd.Parameters.AddWithValue("$verified", if stored.Verified then 1 else 0) |> ignore
+            cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
+            let! newId = cmd.ExecuteScalarAsync(ct)
+            return { stored with Id = Convert.ToInt64 newId }
+        }
+
+        member _.SearchWorkflowsAsync(query, projectId, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 10
+            let queryTokens = Text.tokenize query
+            let querySet = Set.ofList queryTokens
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt FROM workflows" + filter + " ORDER BY Id DESC"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let rows = ResizeArray<WorkflowRecord>()
+            while reader.Read() do
+                rows.Add(readWorkflow reader)
+            let blankQuery = String.IsNullOrWhiteSpace query
+            return
+                rows
+                |> Seq.map (fun w ->
+                    let doc = w.Title + " " + w.Description + " " + w.Plan + " " + String.concat " " w.Tags
+                    let score =
+                        if blankQuery then 1.0
+                        else
+                            let docSet = Text.tokenSet doc
+                            0.5 * Text.jaccard querySet docSet + 0.5 * Text.coverage queryTokens doc
+                    w, score)
+                |> Seq.filter (fun (_, score) -> blankQuery || score > 0.0)
+                |> Seq.sortByDescending snd
+                |> Seq.truncate limit
+                |> Seq.map fst
+                |> List.ofSeq
+        }
+
+        member _.RecordFailureAsync(failure, ct) = task {
+            ensureInitialized ()
+            let stored = {
+                failure with
+                    CreatedAt = if failure.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else failure.CreatedAt
+            }
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <-
+                "INSERT INTO failures (ProjectId, Title, Description, Error, Attempt, CreatedAt) VALUES ($project, $title, $description, $error, $attempt, $created); SELECT last_insert_rowid();"
+            cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
+            cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
+            cmd.Parameters.AddWithValue("$description", stored.Description) |> ignore
+            cmd.Parameters.AddWithValue("$error", stored.Error) |> ignore
+            cmd.Parameters.AddWithValue("$attempt", stored.Attempt) |> ignore
+            cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
+            let! newId = cmd.ExecuteScalarAsync(ct)
+            return { stored with Id = Convert.ToInt64 newId }
+        }
+
+        member _.ListFailuresAsync(projectId, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 20
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt FROM failures" + filter + " ORDER BY Id DESC LIMIT $limit"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let results = ResizeArray<FailureRecord>()
+            while reader.Read() do
+                results.Add(readFailure reader)
+            return List.ofSeq results
+        }
+
+    // -------------------- IAuditLog --------------------
+
+    interface IAuditLog with
+        member _.WriteAsync(evt, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <-
+                "INSERT INTO audit_events (Timestamp, Actor, Action, Resource, Outcome, Detail) VALUES ($timestamp, $actor, $action, $resource, $outcome, $detail)"
+            cmd.Parameters.AddWithValue("$timestamp", formatDate (if evt.Timestamp = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else evt.Timestamp)) |> ignore
+            cmd.Parameters.AddWithValue("$actor", evt.Actor) |> ignore
+            cmd.Parameters.AddWithValue("$action", evt.Action) |> ignore
+            cmd.Parameters.AddWithValue("$resource", evt.Resource) |> ignore
+            cmd.Parameters.AddWithValue("$outcome", evt.Outcome) |> ignore
+            cmd.Parameters.AddWithValue("$detail", evt.Detail) |> ignore
+            let! _ = cmd.ExecuteNonQueryAsync(ct)
+            return ()
+        }
+
+        member _.ListAsync(limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 100
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "SELECT Timestamp, Actor, Action, Resource, Outcome, Detail FROM audit_events ORDER BY Id DESC LIMIT $limit"
+            cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let results = ResizeArray<AuditEvent>()
+            while reader.Read() do
+                results.Add(readAudit reader)
+            return List.ofSeq results
+        }

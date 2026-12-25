@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Mcp</PackageId>
+    <Description>MCP (Model Context Protocol) server library exposing the Samay memory and learning store as tools.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="JsonRpc.fs" />
+    <Compile Include="McpTools.fs" />
+    <Compile Include="McpServer.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Core\Samay.Core.fsproj" />
+  </ItemGroup>
+
+</Project>

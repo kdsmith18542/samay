@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Providers</PackageId>
+    <Description>LLM and embedding provider adapters for Samay (OpenAI-compatible local/remote, Anthropic, mock).</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="OpenAiCompatible.fs" />
+    <Compile Include="Anthropic.fs" />
+    <Compile Include="HttpEmbedding.fs" />
+    <Compile Include="Mock.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FSharp.SystemTextJson" Version="1.4.34" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Core\Samay.Core.fsproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageId>Samay.Cli</PackageId>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>samay</ToolCommandName>
+    <AssemblyName>samay</AssemblyName>
+    <RootNamespace>Samay.Cli</RootNamespace>
+    <Description>Samay CLI: MCP memory server, agent ask, memory management, and local API server.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Agent\Samay.Agent.fsproj" />
+    <ProjectReference Include="..\Samay.Mcp\Samay.Mcp.fsproj" />
+    <ProjectReference Include="..\Samay.Api\Samay.Api.fsproj" />
+  </ItemGroup>
+
+</Project>

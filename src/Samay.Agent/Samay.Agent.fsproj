@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Agent</PackageId>
+    <Description>Composition root for the Samay agent: wires memory, providers, tools and the agent loop into an embeddable .NET library.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="MemoryTools.fs" />
+    <Compile Include="SamayAgent.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Core\Samay.Core.fsproj" />
+    <ProjectReference Include="..\Samay.Memory\Samay.Memory.fsproj" />
+    <ProjectReference Include="..\Samay.Providers\Samay.Providers.fsproj" />
+    <ProjectReference Include="..\Samay.Tools\Samay.Tools.fsproj" />
+  </ItemGroup>
+
+</Project>

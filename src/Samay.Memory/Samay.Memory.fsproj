@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Memory</PackageId>
+    <Description>SQLite-backed memory store, hybrid retrieval, workflow learning and audit log for Samay.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Text.fs" />
+    <Compile Include="HashEmbedder.fs" />
+    <Compile Include="SqliteMemoryStore.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Core\Samay.Core.fsproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,278 @@
+namespace Samay.Mcp
+
+open System
+open System.Threading
+open System.Threading.Tasks
+open Samay.Core
+
+/// An MCP tool: JSON schema plus an async handler.
+type McpTool = {
+    Schema: ToolSchema
+    Handler: Map<string, string> -> CancellationToken -> Task<ToolResult>
+}
+
+/// Memory and workflow tools exposed over MCP (product A).
+module McpTools =
+
+    let private p (name: string) (typ: string) (desc: string) (required: bool) : ToolParameter =
+        { Name = name; Type = typ; Description = desc; Required = required }
+
+    let private tryInt (s: string) =
+        match Int32.TryParse(s.Trim()) with
+        | true, n -> Some n
+        | _ -> None
+
+    let private tryFloat (s: string) =
+        match Double.TryParse(s.Trim(), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+        | true, v -> Some v
+        | _ -> None
+
+    let private splitTags (s: string) =
+        s.Split([| ','; ';' |], StringSplitOptions.RemoveEmptyEntries)
+        |> Array.map (fun x -> x.Trim())
+        |> Array.filter (fun x -> x <> "")
+        |> List.ofArray
+
+    let private projectOf (args: Map<string, string>) =
+        match Map.tryFind "projectId" args with
+        | Some p when not (String.IsNullOrWhiteSpace p) -> p.Trim()
+        | _ -> "default"
+
+    let private limitOf (name: string) (defaultValue: int) (maxValue: int) (args: Map<string, string>) =
+        match Map.tryFind name args with
+        | Some s ->
+            match tryInt s with
+            | Some n when n > 0 -> min n maxValue
+            | _ -> defaultValue
+        | None -> defaultValue
+
+    let private ok (text: string) = { Output = text; IsError = false }
+    let private fail (text: string) = { Output = text; IsError = true }
+
+    /// Build the MCP tool list backed by the given memory and learning stores.
+    let create (memory: IMemoryStore) (learning: ILearningStore) : McpTool list =
+        [
+            {
+                Schema = {
+                    Name = "memory_store"
+                    Description = "Store a durable memory (note, decision, architecture fact, bug finding, code snippet) in the Samay Brain. Memories persist across sessions and are searchable."
+                    Parameters = [
+                        p "title" "string" "Short title" true
+                        p "content" "string" "Memory content" true
+                        p "projectId" "string" "Project identifier (default 'default')" false
+                        p "kind" "string" "Memory kind: note, decision, code, bug, architecture (default note)" false
+                        p "tags" "string" "Comma-separated tags" false
+                        p "importance" "number" "Importance 0.0-1.0 (default 0.5)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "title" args, Map.tryFind "content" args with
+                    | Some title, Some content when not (String.IsNullOrWhiteSpace title) && not (String.IsNullOrWhiteSpace content) ->
+                        let record = {
+                            Id = Guid.NewGuid().ToString("N")
+                            ProjectId = projectOf args
+                            Kind = Map.tryFind "kind" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) |> Option.defaultValue "note"
+                            Title = title
+                            Content = content
+                            Tags = match Map.tryFind "tags" args with Some t -> splitTags t | None -> []
+                            Importance = match Map.tryFind "importance" args with Some s -> (tryFloat s |> Option.defaultValue 0.5) | None -> 0.5
+                            CreatedAt = DateTimeOffset.UtcNow
+                        }
+                        let! stored = memory.StoreAsync(record, ct)
+                        return ok (sprintf "Stored memory id=%s project=%s title=%s" stored.Id stored.ProjectId stored.Title)
+                    | _ -> return fail "memory_store requires non-empty 'title' and 'content'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "memory_search"
+                    Description = "Search the Samay Brain for memories relevant to a query (hybrid vector + keyword search)."
+                    Parameters = [
+                        p "query" "string" "Search query or description of what you need" true
+                        p "projectId" "string" "Restrict to a project" false
+                        p "kind" "string" "Restrict to a memory kind" false
+                        p "limit" "integer" "Max results (default 8, max 50)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "query" args with
+                    | Some query when not (String.IsNullOrWhiteSpace query) ->
+                        let queryObj = {
+                            Query = query
+                            ProjectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                            Kind = Map.tryFind "kind" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                            Limit = limitOf "limit" 8 50 args
+                        }
+                        let! hits = memory.SearchAsync(queryObj, ct)
+                        return ok (Formatting.formatMemoryHits hits)
+                    | _ -> return fail "memory_search requires 'query'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "memory_recent"
+                    Description = "List the most recently stored memories."
+                    Parameters = [
+                        p "projectId" "string" "Restrict to a project" false
+                        p "limit" "integer" "Max results (default 10, max 100)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                    let! records = memory.RecentAsync(projectId, limitOf "limit" 10 100 args, ct)
+                    if records.IsEmpty then return ok "No memories stored yet."
+                    else return ok (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")
+                }
+            }
+            {
+                Schema = {
+                    Name = "memory_get"
+                    Description = "Fetch a single memory by its id."
+                    Parameters = [ p "id" "string" "Memory id" true ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "id" args with
+                    | Some id when not (String.IsNullOrWhiteSpace id) ->
+                        let! record = memory.GetAsync(id.Trim(), ct)
+                        match record with
+                        | Some r -> return ok (Formatting.formatMemoryRecord r)
+                        | None -> return fail (sprintf "Memory not found: %s" id)
+                    | _ -> return fail "memory_get requires 'id'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "memory_delete"
+                    Description = "Delete a memory by id."
+                    Parameters = [ p "id" "string" "Memory id" true ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "id" args with
+                    | Some id when not (String.IsNullOrWhiteSpace id) ->
+                        let! deleted = memory.DeleteAsync(id.Trim(), ct)
+                        return ok (if deleted then sprintf "Deleted memory %s" id else sprintf "Memory not found: %s" id)
+                    | _ -> return fail "memory_delete requires 'id'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "workflow_record"
+                    Description = "Record a task workflow (plan + outcome) so future similar tasks can reuse it. Mark verified=true when the solution worked."
+                    Parameters = [
+                        p "title" "string" "Task title" true
+                        p "description" "string" "Task description" true
+                        p "plan" "string" "Plan or approach that was followed" true
+                        p "result" "string" "Outcome / final solution" true
+                        p "projectId" "string" "Project identifier (default 'default')" false
+                        p "tags" "string" "Comma-separated tags" false
+                        p "verified" "boolean" "Whether the workflow succeeded (default true)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "title" args, Map.tryFind "description" args, Map.tryFind "plan" args, Map.tryFind "result" args with
+                    | Some title, Some description, Some plan, Some result
+                        when not (String.IsNullOrWhiteSpace title) && not (String.IsNullOrWhiteSpace plan) ->
+                        let verified =
+                            match Map.tryFind "verified" args with
+                            | Some s -> not (s.Trim().Equals("false", StringComparison.OrdinalIgnoreCase))
+                            | None -> true
+                        let wf = {
+                            Id = 0L
+                            ProjectId = projectOf args
+                            Title = title
+                            Description = description
+                            Plan = plan
+                            Result = result
+                            Tags = match Map.tryFind "tags" args with Some t -> splitTags t | None -> []
+                            Verified = verified
+                            CreatedAt = DateTimeOffset.UtcNow
+                        }
+                        let! saved = learning.RecordWorkflowAsync(wf, ct)
+                        return ok (sprintf "Recorded workflow #%d: %s" saved.Id saved.Title)
+                    | _ -> return fail "workflow_record requires 'title', 'description', 'plan' and 'result'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "workflow_search"
+                    Description = "Search recorded workflows and past solutions for similar tasks."
+                    Parameters = [
+                        p "query" "string" "Task or problem description" true
+                        p "projectId" "string" "Restrict to a project" false
+                        p "limit" "integer" "Max results (default 5, max 20)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "query" args with
+                    | Some query when not (String.IsNullOrWhiteSpace query) ->
+                        let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                        let! items = learning.SearchWorkflowsAsync(query, projectId, limitOf "limit" 5 20 args, ct)
+                        return ok (Formatting.formatWorkflows items)
+                    | _ -> return fail "workflow_search requires 'query'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "failure_record"
+                    Description = "Record a failed attempt (what was tried and why it failed) so future work can avoid repeating it."
+                    Parameters = [
+                        p "title" "string" "Short title" true
+                        p "description" "string" "What was being attempted" true
+                        p "error" "string" "Why it failed" true
+                        p "attempt" "string" "The failing attempt/code/command" true
+                        p "projectId" "string" "Project identifier (default 'default')" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "title" args, Map.tryFind "description" args, Map.tryFind "error" args, Map.tryFind "attempt" args with
+                    | Some title, Some description, Some error, Some attempt when not (String.IsNullOrWhiteSpace title) ->
+                        let f = {
+                            Id = 0L
+                            ProjectId = projectOf args
+                            Title = title
+                            Description = description
+                            Error = error
+                            Attempt = attempt
+                            CreatedAt = DateTimeOffset.UtcNow
+                        }
+                        let! saved = learning.RecordFailureAsync(f, ct)
+                        return ok (sprintf "Recorded failure #%d: %s" saved.Id saved.Title)
+                    | _ -> return fail "failure_record requires 'title', 'description', 'error' and 'attempt'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "failures_list"
+                    Description = "List recently recorded failed attempts."
+                    Parameters = [
+                        p "projectId" "string" "Restrict to a project" false
+                        p "limit" "integer" "Max results (default 10, max 100)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                    let! items = learning.ListFailuresAsync(projectId, limitOf "limit" 10 100 args, ct)
+                    return ok (Formatting.formatFailures items)
+                }
+            }
+            {
+                Schema = {
+                    Name = "project_context"
+                    Description = "Get a combined context bundle for a project: relevant memories plus related workflows for a query. Use before starting work on a task."
+                    Parameters = [
+                        p "projectId" "string" "Project identifier" true
+                        p "query" "string" "Task or question" true
+                        p "limit" "integer" "Max items per section (default 5, max 20)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "projectId" args, Map.tryFind "query" args with
+                    | Some projectId, Some query when not (String.IsNullOrWhiteSpace projectId) && not (String.IsNullOrWhiteSpace query) ->
+                        let limit = limitOf "limit" 5 20 args
+                        let! hits = memory.SearchAsync({ Query = query; ProjectId = Some projectId; Kind = None; Limit = limit }, ct)
+                        let! workflows = learning.SearchWorkflowsAsync(query, Some projectId, limit, ct)
+                        return ok (Formatting.formatContext hits workflows)
+                    | _ -> return fail "project_context requires 'projectId' and 'query'"
+                }
+            }
+        ]

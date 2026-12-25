@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Api</PackageId>
+    <Description>Local-first, air-gap-friendly HTTP API for Samay (product D deployment surface).</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="Models.fs" />
+    <Compile Include="Auth.fs" />
+    <Compile Include="Server.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Core\Samay.Core.fsproj" />
+    <ProjectReference Include="..\Samay.Memory\Samay.Memory.fsproj" />
+    <ProjectReference Include="..\Samay.Tools\Samay.Tools.fsproj" />
+    <ProjectReference Include="..\Samay.Agent\Samay.Agent.fsproj" />
+  </ItemGroup>
+
+</Project>
