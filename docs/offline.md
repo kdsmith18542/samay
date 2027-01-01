@@ -11,10 +11,10 @@ sudo mv samay-linux-x64 /opt/samay/samay
 You can also build one on a machine with internet access, then copy it to the one without:
 
 ```sh
-dotnet publish src/Samay.Cli -c Release -f net11.0 -r linux-x64 --self-contained true -p:PublishSingleFile=true -o dist/samay
+dotnet publish src/Samay.Cli -c Release -f net11.0 -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/samay
 ```
 
-`dist/samay/samay` includes .NET, so the other machine needs nothing else. Use another [runtime identifier](https://learn.microsoft.com/en-us/dotnet/core/rid-catalog), such as `win-x64` or `osx-arm64`, for other systems.
+`dist/samay/samay` includes .NET and the SQLite native library, so the other machine needs nothing else. Use another [runtime identifier](https://learn.microsoft.com/en-us/dotnet/core/rid-catalog), such as `win-x64` or `osx-arm64`, for other systems.
 
 On the other machine, check that it works, and set `samay mcp` up in your MCP client with the full path:
 
