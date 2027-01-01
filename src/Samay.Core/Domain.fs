@@ -1,0 +1,133 @@
+namespace Samay.Core
+
+open System
+
+/// A single chat message exchanged with an LLM.
+[<CLIMutable>]
+type ChatMessage = {
+    Role: string      // "system" | "user" | "assistant"
+    Content: string
+}
+
+/// Describes one parameter accepted by a tool.
+[<CLIMutable>]
+type ToolParameter = {
+    Name: string
+    Type: string      // "string" | "integer" | "number" | "boolean"
+    Description: string
+    Required: bool
+}
+
+/// Declarative description of a tool, surfaced to LLMs and MCP clients.
+[<CLIMutable>]
+type ToolSchema = {
+    Name: string
+    Description: string
+    Parameters: ToolParameter list
+}
+
+/// A parsed tool invocation requested by a model.
+type ToolCall = {
+    Name: string
+    Arguments: Map<string, string>
+}
+
+/// Outcome of executing a tool.
+type ToolResult = {
+    Output: string
+    IsError: bool
+}
+
+/// A durable unit of project knowledge stored in the Samay Brain.
+[<CLIMutable>]
+type MemoryRecord = {
+    Id: string
+    ProjectId: string
+    Kind: string
+    Title: string
+    Content: string
+    Tags: string list
+    Importance: float
+    CreatedAt: DateTimeOffset
+}
+
+[<CLIMutable>]
+type MemoryQuery = {
+    Query: string
+    ProjectId: string option
+    Kind: string option
+    Limit: int
+}
+
+[<CLIMutable>]
+type MemoryHit = {
+    Record: MemoryRecord
+    Score: float
+    MatchedBy: string
+}
+
+/// A workflow captured for reuse on similar tasks.
+/// Stores only keep Verified=true when Evidence says what proved it (test run, commit, command output).
+[<CLIMutable>]
+type WorkflowRecord = {
+    Id: int64
+    ProjectId: string
+    Title: string
+    Description: string
+    Plan: string
+    Result: string
+    Tags: string list
+    Verified: bool
+    Evidence: string
+    CreatedAt: DateTimeOffset
+}
+
+/// A failed attempt captured so future runs can avoid repeating it.
+[<CLIMutable>]
+type FailureRecord = {
+    Id: int64
+    ProjectId: string
+    Title: string
+    Description: string
+    Error: string
+    Attempt: string
+    CreatedAt: DateTimeOffset
+}
+
+/// Audit trail entry.
+[<CLIMutable>]
+type AuditEvent = {
+    Timestamp: DateTimeOffset
+    Actor: string
+    Action: string
+    Resource: string
+    Outcome: string
+    Detail: string
+}
+
+/// Event emitted while the agent loop runs.
+type AgentStep =
+    | Thought of text: string
+    | ToolInvoked of name: string * arguments: Map<string, string>
+    | ToolCompleted of name: string * output: string * isError: bool
+    | Final of answer: string
+    | Failed of error: string
+
+type AgentRequest = {
+    ProjectId: string
+    Prompt: string
+    MaxSteps: int
+    UseMemory: bool
+    WorkingDirectory: string option
+    AllowWrite: bool
+    AllowShell: bool
+}
+
+type AgentRunResult = {
+    Answer: string
+    Steps: AgentStep list
+    Succeeded: bool
+    Error: string option
+    Model: string
+    Duration: TimeSpan
+}

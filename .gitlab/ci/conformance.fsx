@@ -1,0 +1,319 @@
+// End-to-end conformance for the installed Samay.Cli tool: CLI smoke checks and MCP over stdio.
+// Requires no network, model server or external service.
+// Usage: dotnet fsi .gitlab/ci/conformance.fsx <path-to-samay-tool>
+open System
+open System.Diagnostics
+open System.IO
+open System.Text.Json
+open System.Xml.Linq
+
+exception ConformanceFailure of string
+
+let fail (message: string) = raise (ConformanceFailure message)
+let ok (message: string) = printfn "ok  %s" message
+
+let rec findRoot (dir: string) =
+    if File.Exists(Path.Combine(dir, "Directory.Build.props")) then dir
+    else
+        let parent = Directory.GetParent dir
+        if isNull parent then fail "Directory.Build.props not found above the current directory"
+        else findRoot parent.FullName
+
+let args = fsi.CommandLineArgs |> Array.skip 1
+if args.Length <> 1 then
+    eprintfn "usage: dotnet fsi .gitlab/ci/conformance.fsx <path-to-samay-tool>"
+    exit 2
+
+let toolPath = Path.GetFullPath args.[0]
+let root = findRoot (Directory.GetCurrentDirectory())
+let props = XDocument.Load(Path.Combine(root, "Directory.Build.props"))
+let version =
+    props.Descendants()
+    |> Seq.tryFind (fun e -> e.Name.LocalName = "Version")
+    |> Option.map (fun e -> e.Value.Trim())
+    |> Option.defaultValue ""
+
+let run (workingDir: string) (exe: string) (arguments: string list) (stdinText: string option) (timeoutMs: int) =
+    let psi = ProcessStartInfo(exe)
+    psi.UseShellExecute <- false
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.RedirectStandardInput <- stdinText.IsSome
+    psi.WorkingDirectory <- workingDir
+    for arg in arguments do
+        psi.ArgumentList.Add arg
+    // Ignore any SAMAY_* variables from the calling environment so the checks are reproducible.
+    for key in psi.Environment.Keys |> Seq.filter (fun k -> k.StartsWith("SAMAY_", StringComparison.OrdinalIgnoreCase)) |> Seq.toList do
+        psi.Environment.Remove key |> ignore
+    use proc = new Process()
+    proc.StartInfo <- psi
+    if not (proc.Start()) then fail (sprintf "could not start %s" exe)
+    match stdinText with
+    | Some text ->
+        proc.StandardInput.Write text
+        proc.StandardInput.Close()
+    | None -> ()
+    let outTask = proc.StandardOutput.ReadToEndAsync()
+    let errTask = proc.StandardError.ReadToEndAsync()
+    if not (proc.WaitForExit timeoutMs) then
+        try proc.Kill(true) with _ -> ()
+        fail (sprintf "%s %s timed out after %d ms" exe (String.concat " " arguments) timeoutMs)
+    let stdout = outTask.GetAwaiter().GetResult()
+    let stderr = errTask.GetAwaiter().GetResult()
+    proc.ExitCode, stdout, stderr
+
+let checkExit (what: string) (code: int) (stdout: string) (stderr: string) =
+    if code <> 0 then
+        fail (sprintf "%s exited with code %d\n--- stdout ---\n%s\n--- stderr ---\n%s" what code stdout stderr)
+
+let checkContains (what: string) (needle: string) (text: string) =
+    if not (text.Contains(needle, StringComparison.Ordinal)) then
+        fail (sprintf "%s: expected output to contain %A\n--- output ---\n%s" what needle text)
+
+let tryProp (element: JsonElement) (name: string) =
+    let mutable value = Unchecked.defaultof<JsonElement>
+    if element.ValueKind = JsonValueKind.Object && element.TryGetProperty(name, &value) then Some value
+    else None
+
+let requireProp (what: string) (element: JsonElement) (name: string) =
+    match tryProp element name with
+    | Some value -> value
+    | None -> fail (sprintf "%s: JSON object is missing property %A: %s" what name (element.GetRawText()))
+
+let propString (element: JsonElement) (name: string) =
+    match tryProp element name with
+    | Some value when value.ValueKind = JsonValueKind.String -> value.GetString()
+    | _ -> ""
+
+let propInt (element: JsonElement) (name: string) =
+    match tryProp element name with
+    | Some value when value.ValueKind = JsonValueKind.Number ->
+        let mutable number = 0
+        if value.TryGetInt32(&number) then Some number else None
+    | _ -> None
+
+let checkRpc (what: string) (id: int) (response: JsonElement) =
+    if propString response "jsonrpc" <> "2.0" then
+        fail (sprintf "%s: response id %d is not JSON-RPC 2.0: %s" what id (response.GetRawText()))
+    if propInt response "id" <> Some id then
+        fail (sprintf "%s: expected response id %d, got %s" what id (response.GetRawText()))
+
+let tempRoot = Path.Combine(Path.GetTempPath(), "samay-conformance-" + Guid.NewGuid().ToString("N"))
+
+let cleanup () =
+    try
+        if Directory.Exists tempRoot then Directory.Delete(tempRoot, true)
+    with _ -> ()
+
+let checks () =
+    if version = "" then fail "Directory.Build.props has no <Version>"
+    if not (File.Exists toolPath) then fail (sprintf "tool not found: %s" toolPath)
+    Directory.CreateDirectory tempRoot |> ignore
+    let configPath = Path.Combine(tempRoot, "config.json")
+
+    // 1. Version and help.
+    let code, out, err = run tempRoot toolPath [ "--version" ] None 30000
+    checkExit "samay --version" code out err
+    let actualVersion = out.Trim()
+    if actualVersion <> sprintf "samay %s" version then
+        fail (sprintf "samay --version printed %A, expected \"samay %s\"" actualVersion version)
+    ok (sprintf "samay --version prints %s" actualVersion)
+
+    let code, out, err = run tempRoot toolPath [ "--help" ] None 30000
+    checkExit "samay --help" code out err
+    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "index"; "doctor"; "init" ] do
+        checkContains "samay --help" command out
+    ok "samay --help lists the documented commands"
+
+    // 2. Config init and offline doctor.
+    let code, out, err = run tempRoot toolPath [ "init"; "--config"; configPath ] None 30000
+    checkExit "samay init" code out err
+    if not (File.Exists configPath) then fail "samay init did not write the config file"
+    let configText = File.ReadAllText configPath
+    if not (configText.Contains("\"provider\"", StringComparison.Ordinal)) then
+        fail "samay init wrote a config file without a provider section"
+    ok "samay init writes a config file"
+
+    let dataDir = Path.Combine(tempRoot, "data")
+    let code, out, err =
+        run tempRoot toolPath [ "doctor"; "--config"; configPath; "--data-dir"; dataDir; "--mock" ] None 60000
+    checkExit "samay doctor" code out err
+    checkContains "samay doctor" "Samay doctor" out
+    checkContains "samay doctor" "ok, reachable" out
+    checkContains "samay doctor" "provider   : mock" out
+    let doctorDb = Path.Combine(dataDir, "samay.db")
+    if not (File.Exists doctorDb) then fail (sprintf "samay doctor did not create %s" doctorDb)
+    ok "samay doctor creates and reaches the SQLite database offline"
+
+    // 3. CLI memory round-trip.
+    let cliDb = Path.Combine(tempRoot, "cli.db")
+    let code, out, err =
+        run tempRoot toolPath
+            [ "memory"; "add"; "Conformance smoke"; "Stored by the GitLab gate."
+              "--config"; configPath; "--db"; cliDb; "--project-id"; "conformance"; "--json" ]
+            None 60000
+    checkExit "samay memory add" code out err
+    checkContains "samay memory add" "Conformance smoke" out
+
+    let code, out, err =
+        run tempRoot toolPath
+            [ "memory"; "search"; "Conformance smoke"
+              "--config"; configPath; "--db"; cliDb; "--project-id"; "conformance"; "--json" ]
+            None 60000
+    checkExit "samay memory search" code out err
+    checkContains "samay memory search" "Conformance smoke" out
+    ok "samay memory add/search round-trips through SQLite"
+
+    let docs = Path.Combine(tempRoot, "docs")
+    Directory.CreateDirectory docs |> ignore
+    let filler = String.replicate 200 "An ordinary line of text.\n"
+    File.WriteAllText(Path.Combine(docs, "guide.md"), "# Guide\n" + filler + "## Rotation\nThe zanzibar key rotates quarterly.\n")
+    File.WriteAllText(Path.Combine(docs, "old.md"), "The walrus setting is enabled.\n")
+    let indexDb = Path.Combine(tempRoot, "index.db")
+    let indexed (args: string list) =
+        let code, out, err =
+            run tempRoot toolPath (args @ [ "--config"; configPath; "--db"; indexDb; "--project-id"; "docs"; "--json" ]) None 60000
+        checkExit (String.concat " " ("samay" :: args)) code out err
+        out
+    indexed [ "index"; "--project"; docs ] |> ignore
+    checkContains "search of indexed docs" "zanzibar key rotates" (indexed [ "memory"; "search"; "zanzibar" ])
+    File.Delete(Path.Combine(docs, "old.md"))
+    indexed [ "index"; "--project"; docs ] |> ignore
+    if (indexed [ "memory"; "search"; "walrus" ]).Trim() <> "[]" then
+        fail "samay index kept the text of a deleted file"
+    ok "samay index covers whole documents and drops deleted files"
+
+    // 4. MCP over stdio.
+    let mcpDb = Path.Combine(tempRoot, "mcp.db")
+    let requests =
+        [ """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gitlab-conformance","version":"1"}}}"""
+          """{"jsonrpc":"2.0","method":"notifications/initialized"}"""
+          """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""
+          """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"MCP conformance","content":"Stored over stdio by the GitLab gate.","projectId":"conformance"}}}"""
+          """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"MCP conformance","projectId":"conformance"}}}"""
+          """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"project_context","arguments":{"projectId":"conformance","query":"MCP conformance"}}}"""
+          """{"jsonrpc":"2.0","id":6,"method":"ping"}"""
+          """{"jsonrpc":"2.0","id":7,"method":"samay/no-such-method"}"""
+          """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}""" ]
+    let mcpInput = String.concat "\n" requests + "\n"
+    let code, mcpOut, mcpErr =
+        run tempRoot toolPath [ "mcp"; "--config"; configPath; "--db"; mcpDb; "--mock" ] (Some mcpInput) 60000
+    checkExit "samay mcp" code mcpOut mcpErr
+    if not (mcpErr.Contains("Samay MCP server ready", StringComparison.Ordinal)) then
+        fail (sprintf "samay mcp did not write its diagnostic to stderr: %A" mcpErr)
+    if mcpOut.Contains("Samay MCP server ready", StringComparison.Ordinal) then
+        fail "samay mcp wrote diagnostics to stdout"
+
+    let lines =
+        mcpOut.Split('\n')
+        |> Array.map (fun line -> line.TrimEnd('\r'))
+        |> Array.filter (fun line -> line.Trim() <> "")
+    if lines.Length <> 8 then
+        fail (sprintf "samay mcp wrote %d stdout lines for 8 requests with ids, expected 8:\n%s" lines.Length mcpOut)
+
+    let responses =
+        lines
+        |> Array.map (fun line ->
+            try
+                use doc = JsonDocument.Parse(line)
+                doc.RootElement.Clone()
+            with ex ->
+                fail (sprintf "samay mcp wrote a non-JSON stdout line: %A (%s)" line ex.Message))
+
+    let byId =
+        responses
+        |> Array.fold (fun (map: Map<int, JsonElement>) response ->
+            match propInt response "id" with
+            | Some id when id >= 1 && id <= 8 && not (map.ContainsKey id) -> map.Add(id, response)
+            | _ -> fail (sprintf "samay mcp wrote an unexpected response: %s" (response.GetRawText()))) Map.empty
+    for id in 1..8 do
+        if not (byId.ContainsKey id) then fail (sprintf "samay mcp did not answer request id %d" id)
+
+    let initResponse = byId.[1]
+    checkRpc "mcp initialize" 1 initResponse
+    let initResult = requireProp "mcp initialize" initResponse "result"
+    let serverInfo = requireProp "mcp initialize" initResult "serverInfo"
+    if propString serverInfo "name" <> "samay" then
+        fail (sprintf "MCP serverInfo.name = %A, expected \"samay\"" (propString serverInfo "name"))
+    if propString serverInfo "version" <> version then
+        fail (sprintf "MCP serverInfo.version = %A, expected %A" (propString serverInfo "version") version)
+    if propString initResult "protocolVersion" <> "2025-06-18" then
+        fail (sprintf "MCP protocolVersion = %A, expected \"2025-06-18\"" (propString initResult "protocolVersion"))
+    ok (sprintf "MCP initialize reports samay %s over protocol 2025-06-18" version)
+
+    let listResponse = byId.[2]
+    checkRpc "mcp tools/list" 2 listResponse
+    let listResult = requireProp "mcp tools/list" listResponse "result"
+    let tools = requireProp "mcp tools/list" listResult "tools"
+    if tools.ValueKind <> JsonValueKind.Array then fail "MCP tools/list did not return an array"
+    let names = [ for tool in tools.EnumerateArray() -> propString tool "name" ] |> Set.ofList
+    let expectedTools =
+        set [ "failure_record"; "failure_search"; "failures_list"
+              "workflow_record"; "workflow_search"
+              "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"
+              "project_context" ]
+    if names <> expectedTools then
+        fail (sprintf "MCP tools/list returned %A, expected %A" (names |> Set.toList) (expectedTools |> Set.toList))
+    ok "MCP tools/list exposes the eleven documented tools"
+
+    let toolCallText (id: int) (what: string) =
+        let response = byId.[id]
+        checkRpc what id response
+        match tryProp response "error" with
+        | Some error -> fail (sprintf "%s returned a JSON-RPC error: %s" what (error.GetRawText()))
+        | None -> ()
+        let result = requireProp what response "result"
+        match tryProp result "isError" with
+        | Some flag when flag.ValueKind = JsonValueKind.True ->
+            fail (sprintf "%s returned isError=true: %s" what (result.GetRawText()))
+        | _ -> ()
+        let content = requireProp what result "content"
+        if content.ValueKind <> JsonValueKind.Array then fail (sprintf "%s: content is not an array" what)
+        [ for item in content.EnumerateArray() ->
+            match tryProp item "text" with
+            | Some text when text.ValueKind = JsonValueKind.String -> text.GetString()
+            | _ -> "" ]
+        |> List.filter (fun text -> text <> "")
+        |> String.concat "\n"
+
+    let storeText = toolCallText 3 "MCP tools/call memory_store"
+    checkContains "MCP tools/call memory_store" "MCP conformance" storeText
+    let searchText = toolCallText 4 "MCP tools/call memory_search"
+    checkContains "MCP tools/call memory_search" "MCP conformance" searchText
+    let contextText = toolCallText 5 "MCP tools/call project_context"
+    checkContains "MCP tools/call project_context" "MCP conformance" contextText
+    if not (File.Exists mcpDb) then fail (sprintf "samay mcp did not create %s" mcpDb)
+    ok "MCP tools/call stores, searches and bundles a memory over stdio"
+
+    let pingResponse = byId.[6]
+    checkRpc "mcp ping" 6 pingResponse
+    if (tryProp pingResponse "error").IsSome then fail (sprintf "mcp ping failed: %s" (pingResponse.GetRawText()))
+    requireProp "mcp ping" pingResponse "result" |> ignore
+
+    let methodResponse = byId.[7]
+    checkRpc "mcp unknown method" 7 methodResponse
+    let methodError = requireProp "mcp unknown method" methodResponse "error"
+    if propInt methodError "code" <> Some -32601 then
+        fail (sprintf "MCP unknown method error code = %A, expected -32601" (propInt methodError "code"))
+
+    let toolResponse = byId.[8]
+    checkRpc "mcp unknown tool" 8 toolResponse
+    let toolError = requireProp "mcp unknown tool" toolResponse "error"
+    if propInt toolError "code" <> Some -32602 then
+        fail (sprintf "MCP unknown tool error code = %A, expected -32602" (propInt toolError "code"))
+    ok "MCP ping, unknown method (-32601) and unknown tool (-32602) responses are correct"
+
+try
+    checks ()
+    cleanup ()
+    printfn "conformance: passed"
+    exit 0
+with
+| ConformanceFailure message ->
+    cleanup ()
+    eprintfn "conformance: FAIL: %s" message
+    exit 1
+| ex ->
+    cleanup ()
+    eprintfn "conformance: FAIL: unexpected %s: %s" (ex.GetType().Name) ex.Message
+    exit 1

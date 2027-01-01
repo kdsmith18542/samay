@@ -1,0 +1,140 @@
+module Samay.Mcp.Tests.McpServerTests
+
+open System
+open System.IO
+open System.Text.Json.Nodes
+open System.Threading
+open System.Threading.Tasks
+open Xunit
+open Samay.Core
+open Samay.Memory
+open Samay.Mcp
+
+let private mkServer () =
+    let dir = Path.Combine(Path.GetTempPath(), "samay-mcp-" + Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory dir |> ignore
+    let store = SqliteMemoryStore(Path.Combine(dir, "samay.db"), HashEmbedder() :> IEmbeddingClient)
+    let memory = store :> IMemoryStore
+    memory.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
+    McpServer(McpTools.create memory (store :> ILearningStore))
+
+let private runSession (server: McpServer) (lines: string list) : JsonNode[] =
+    let input = new StringReader(String.concat "\n" lines + "\n")
+    let output = new StringWriter()
+    server.RunAsync(input, output, CancellationToken.None).GetAwaiter().GetResult()
+    output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+    |> Array.map (fun line -> JsonNode.Parse(line))
+
+let private toolText (node: JsonNode) : string =
+    node.["result"].["content"].[0].["text"].GetValue<string>()
+
+let private findId (responses: JsonNode[]) (id: int) =
+    responses |> Array.find (fun n -> not (isNull n.["id"]) && n.["id"].GetValue<int>() = id)
+
+[<Fact>]
+let ``initialize, tools/list and tools/call roundtrip over stdio framing`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"""
+            """{"jsonrpc":"2.0","method":"notifications/initialized"}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_store","arguments":{"projectId":"p1","title":"DB choice","content":"We use SQLite with WAL mode for the Brain store.","tags":"db,decision"}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_search","arguments":{"projectId":"p1","query":"which database does the brain use"}}}"""
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"workflow_record","arguments":{"projectId":"p1","title":"Add WAL mode","description":"Enable WAL for SQLite","plan":"Set journal_mode=WAL on init","result":"Concurrent reads work"}}}"""
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"project_context","arguments":{"projectId":"p1","query":"enable WAL for sqlite database"}}}"""
+            """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"""
+            """{"jsonrpc":"2.0","id":8,"method":"ping"}"""
+        ]
+    // 8 requests, 1 notification (no response)
+    Assert.Equal(8, responses.Length)
+
+    let initResp = findId responses 1
+    Assert.Equal("2025-06-18", initResp.["result"].["protocolVersion"].GetValue<string>())
+    Assert.Equal("samay", initResp.["result"].["serverInfo"].["name"].GetValue<string>())
+
+    let listResp = findId responses 2
+    let toolNames =
+        listResp.["result"].["tools"].AsArray()
+        |> Seq.map (fun t -> t.["name"].GetValue<string>())
+        |> Set.ofSeq
+    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failures_list"; "project_context" ] do
+        Assert.Contains(expected, toolNames)
+
+    let storeResp = findId responses 3
+    Assert.False(storeResp.["result"].["isError"].GetValue<bool>())
+    Assert.Contains("Stored memory", toolText storeResp)
+
+    let searchResp = findId responses 4
+    Assert.False(searchResp.["result"].["isError"].GetValue<bool>())
+    Assert.Contains("DB choice", toolText searchResp)
+    Assert.Contains("SQLite with WAL mode", toolText searchResp)
+
+    let wfResp = findId responses 5
+    Assert.False(wfResp.["result"].["isError"].GetValue<bool>())
+    Assert.Contains("Recorded workflow", toolText wfResp)
+
+    let ctxResp = findId responses 6
+    let ctxText = toolText ctxResp
+    Assert.Contains("## Project memory", ctxText)
+    Assert.Contains("## Related workflows", ctxText)
+    Assert.Contains("DB choice", ctxText)
+    Assert.Contains("Add WAL mode", ctxText)
+
+    let unknownResp = findId responses 7
+    Assert.Equal(-32602, unknownResp.["error"].["code"].GetValue<int>())
+
+    let pingResp = findId responses 8
+    Assert.True(isNull pingResp.["error"])
+    Assert.NotNull pingResp.["result"]
+
+[<Fact>]
+let ``invalid JSON receives a parse error and server keeps running`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            "this is not json"
+            """{"jsonrpc":"2.0","id":10,"method":"ping"}"""
+        ]
+    Assert.Equal(2, responses.Length)
+    Assert.Equal(-32700, responses.[0].["error"].["code"].GetValue<int>())
+    Assert.True(isNull responses.[0].["id"])
+    Assert.Equal(10, responses.[1].["id"].GetValue<int>())
+
+[<Fact>]
+let ``memory tool validation returns isError without crashing`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"missing content"}}}"""
+        ]
+    let resp = responses.[0]
+    Assert.True(resp.["result"].["isError"].GetValue<bool>())
+    Assert.Contains("requires", toolText resp)
+
+[<Fact>]
+let ``recorded failures surface in failure_search and project_context`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Raise busy timeout","description":"Fix locked database","error":"SQLITE_BUSY database is locked","attempt":"PRAGMA busy_timeout=5000"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"failure_search","arguments":{"projectId":"p1","query":"database is locked"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_context","arguments":{"projectId":"p1","query":"fix the locked database"}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"failure_search","arguments":{}}}"""
+        ]
+    Assert.Contains("Raise busy timeout", toolText (findId responses 2))
+    let context = toolText (findId responses 3)
+    Assert.Contains("## Known failed attempts", context)
+    Assert.Contains("Raise busy timeout", context)
+    Assert.True((findId responses 4).["result"].["isError"].GetValue<bool>())
+
+[<Fact>]
+let ``workflow_record reports whether evidence made it verified`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workflow_record","arguments":{"title":"t","description":"d","plan":"p","result":"r"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow_record","arguments":{"title":"t","description":"d","plan":"p","result":"r","evidence":"12 tests pass"}}}"""
+        ]
+    Assert.Contains("(unverified: no evidence given)", toolText (findId responses 1))
+    Assert.Contains("(verified)", toolText (findId responses 2))

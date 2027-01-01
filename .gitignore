@@ -1,209 +1,42 @@
-# .NET Core
+# .NET / F# build output
 bin/
 obj/
+publish/
+artifacts/
+*.nupkg
+*.snupkg
 *.user
-*.userosscache
 *.suo
-*.userprefs
-.vs/
-.vscode/
-*.swp
-*.swo
-*~
+TestResults/
+*.trx
 
-# Build results
-[Dd]ebug/
-[Dd]ebugPublic/
-[Rr]elease/
-[Rr]eleases/
-x64/
-x86/
-build/
-bld/
-[Bb]in/
-[Oo]bj/
-[Oo]ut/
-msbuild.log
-msbuild.err
-msbuild.wrn
-*.msbuild.binlog
+# Coverage / diagnostics
+coverage*.xml
+coverage*.json
+*.cobertura
+coverage-report/
+*.binlog
+build.out
 
-# Visual Studio
-.vs/
-*.ncrunch*
-*.ncrunchsolution
-*.DotSettings
-*.DotSettings.user
-
-# F# specific
-*.fsproj.user
-*.fsproj.bak
-*.fsx.bak
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
-
-# Virtual environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-.venv/
-embeddings/venv/
-vector-db/venv/
-
-# Node.js
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.npm
-.yarn-integrity
-
-# Logs
-logs/
-*.log
-embeddings.log
-llm-server.log
-api.log
-*.log.1
-*.log.2
-
-# Database files
-*.sqlite
-*.sqlite3
+# Local runtime data
+.samay/
 *.db
 *.db-shm
 *.db-wal
-samay_brain.sqlite*
-*.backup
-*.bak
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+config.json
+!legacy/config.json
 
-# Model files (large binary files)
-models/
-*.gguf
-*.bin
-*.safetensors
-*.ckpt
-*.pth
-
-# Cache directories
-cache/
-.cache/
-embeddings/cache/
-vector-db/cache/
-
-# Temporary files
-*.tmp
-*.temp
-*.swp
-*.swo
-*~
-
-# OS generated files
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
-Thumbs.db
-
-# IDE files
-.idea/
-*.sublime-project
-*.sublime-workspace
-
-# Git
-.git/
-.gitignore~
-
-# Docker (if any remnants)
-.dockerignore
-Dockerfile*
-docker-compose*.yml
-
-# CI/CD
-.gitlab-ci.yml.bak
-.github/
-
-# Secrets and configuration
-*.key
-*.pem
-*.p12
-*.pfx
-secrets.json
-appsettings.Production.json
-appsettings.Development.json
-config.local.json
-
-# Test results
-TestResults/
-[Tt]est[Rr]esult*/
-*.trx
-*.coverage
-*.coveragexml
-
-# Coverage reports
-coverage/
-*.coverage
-*.coveragexml
-
-# Benchmark results
-benchmark_results/
-
-# Extension builds
-samay-extension-unpacked/
+# Node / VS Code extension
+node_modules/
+legacy/product-d/samay-vscode-extension/out/
 *.vsix
 
-# Theia extension builds
-theia-samay-extension/lib/
-theia-samay-extension/samay-theia-extension-*.vsix
-
-# VS Code extension builds
-samay-vscode-extension/out/
-samay-vscode-extension/dist/
-
-# Status bridge builds
-scripts/status-bridge/node_modules/
-scripts/status-bridge/dist/
-
-# Codex CLI builds
-codex-cli/codex-cli/dist/
-codex-cli/codex-cli/node_modules/
-
-# Rust builds (for codex-rs)
-codex-cli/codex-rs/target/
-**/target/
-
-# Nix builds
-result/
-result-*
-
-# Local development files
-local/
-dev/
-development/ 
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+*.log

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Tools</PackageId>
+    <Description>Built-in, policy-gated tools for Samay agents: workspace filesystem, shell and read-only git.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Policy.fs" />
+    <Compile Include="FileTools.fs" />
+    <Compile Include="ShellTool.fs" />
+    <Compile Include="GitTool.fs" />
+    <Compile Include="CodeScan.fs" />
+    <Compile Include="DefaultTools.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Samay.Core\Samay.Core.fsproj" />
+  </ItemGroup>
+
+</Project>

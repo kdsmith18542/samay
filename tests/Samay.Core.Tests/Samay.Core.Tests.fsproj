@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="AgentLoopTests.fs" />
+    <Compile Include="TaskEngineTests.fs" />
+    <Compile Include="ConfigTests.fs" />
+    <Compile Include="ToolTests.fs" />
+    <Compile Include="ProviderTests.fs" />
+    <Compile Include="CodeScanTests.fs" />
+    <Compile Include="ProjectIndexerTests.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Samay.Core\Samay.Core.fsproj" />
+    <ProjectReference Include="..\..\src\Samay.Memory\Samay.Memory.fsproj" />
+    <ProjectReference Include="..\..\src\Samay.Providers\Samay.Providers.fsproj" />
+    <ProjectReference Include="..\..\src\Samay.Tools\Samay.Tools.fsproj" />
+    <ProjectReference Include="..\..\src\Samay.Agent\Samay.Agent.fsproj" />
+  </ItemGroup>
+
+</Project>

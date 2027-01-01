@@ -1,0 +1,209 @@
+module Samay.Memory.Tests.MemoryStoreTests
+
+open System
+open System.IO
+open System.Threading
+open System.Threading.Tasks
+open Xunit
+open Samay.Core
+open Samay.Memory
+
+let private mkDbPath () =
+    let dir = Path.Combine(Path.GetTempPath(), "samay-mem-" + Guid.NewGuid().ToString("N"))
+    Path.Combine(dir, "samay.db")
+
+let private mkStore () =
+    let db = mkDbPath ()
+    let store = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient)
+    (store :> IMemoryStore).InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
+    store, db
+
+let private memory project kind title content =
+    {
+        Id = Guid.NewGuid().ToString("N")
+        ProjectId = project
+        Kind = kind
+        Title = title
+        Content = content
+        Tags = []
+        Importance = 0.5
+        CreatedAt = DateTimeOffset.UtcNow
+    }
+
+[<Fact>]
+let ``stored memories can be fetched, listed and deleted`` () : Task = task {
+    let store, _ = mkStore ()
+    let memoryStore = store :> IMemoryStore
+    let m = memory "p1" "note" "WAL mode" "SQLite WAL mode improves concurrent reads."
+    let! saved = memoryStore.StoreAsync(m, CancellationToken.None)
+    let! got = memoryStore.GetAsync(saved.Id, CancellationToken.None)
+    Assert.True(got.IsSome)
+    Assert.Equal("WAL mode", got.Value.Title)
+    let! recent = memoryStore.RecentAsync(Some "p1", 10, CancellationToken.None)
+    Assert.Equal(1, recent.Length)
+    let! deleted = memoryStore.DeleteAsync(saved.Id, CancellationToken.None)
+    Assert.True(deleted)
+    let! gone = memoryStore.GetAsync(saved.Id, CancellationToken.None)
+    Assert.True(gone.IsNone)
+}
+
+[<Fact>]
+let ``search ranks the most relevant memory first`` () : Task = task {
+    let store, _ = mkStore ()
+    let memoryStore = store :> IMemoryStore
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "SQLite WAL mode" "SQLite WAL mode improves concurrent reads for the Brain database.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "React styling" "Use CSS modules for React component styling.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "Deployment checklist" "Deploy the service behind nginx with TLS certificates.", CancellationToken.None)
+    let! hits = memoryStore.SearchAsync({ Query = "sqlite database journal mode"; ProjectId = Some "p1"; Kind = None; Limit = 5 }, CancellationToken.None)
+    Assert.NotEmpty(hits)
+    Assert.Equal("SQLite WAL mode", hits.Head.Record.Title)
+    Assert.True(hits.Head.Score > 0.0)
+}
+
+[<Fact>]
+let ``search supports project and kind filters`` () : Task = task {
+    let store, _ = mkStore ()
+    let memoryStore = store :> IMemoryStore
+    let! _ = memoryStore.StoreAsync(memory "p1" "decision" "Use SQLite" "We chose SQLite for persistence.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p2" "decision" "Use Postgres" "We chose Postgres for persistence.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "code" "SQLite helper" "A small SQLite wrapper module.", CancellationToken.None)
+    let! p1 = memoryStore.SearchAsync({ Query = "sqlite persistence"; ProjectId = Some "p1"; Kind = None; Limit = 10 }, CancellationToken.None)
+    Assert.Equal(2, p1.Length)
+    Assert.All(p1, fun h -> Assert.Equal("p1", h.Record.ProjectId))
+    let! decisions = memoryStore.SearchAsync({ Query = "sqlite persistence"; ProjectId = Some "p1"; Kind = Some "decision"; Limit = 10 }, CancellationToken.None)
+    Assert.Equal(1, decisions.Length)
+    Assert.Equal("decision", decisions.Head.Record.Kind)
+}
+
+[<Fact>]
+let ``memories persist across store instances`` () : Task = task {
+    let db = mkDbPath ()
+    let first = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient)
+    let! saved = (first :> IMemoryStore).StoreAsync(memory "p1" "note" "Persistent note" "This should survive reopening.", CancellationToken.None)
+    let second = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient)
+    let! got = (second :> IMemoryStore).GetAsync(saved.Id, CancellationToken.None)
+    Assert.True(got.IsSome)
+    Assert.Equal("Persistent note", got.Value.Title)
+}
+
+[<Fact>]
+let ``workflow search finds the most similar recorded workflow`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! _ = learning.RecordWorkflowAsync({ Id = 0L; ProjectId = "p1"; Title = "Fix flaky pytest fixtures"; Description = "Tests intermittently failed because fixtures were shared."; Plan = "Make fixtures function-scoped and reset state."; Result = "Tests stable."; Tags = [ "pytest"; "testing" ]; Verified = true; Evidence = "tests pass"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    let! _ = learning.RecordWorkflowAsync({ Id = 0L; ProjectId = "p1"; Title = "Add dark mode toggle"; Description = "Theme switching in the settings UI."; Plan = "Add CSS variables and persist preference."; Result = "Toggle shipped."; Tags = [ "ui" ]; Verified = true; Evidence = "tests pass"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    let! results = learning.SearchWorkflowsAsync("pytest fixtures failing intermittently", Some "p1", 5, CancellationToken.None)
+    Assert.NotEmpty(results)
+    Assert.Equal("Fix flaky pytest fixtures", results.Head.Title)
+    Assert.True(results.Head.Id > 0L)
+}
+
+[<Fact>]
+let ``failures can be recorded and listed newest first`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! first = learning.RecordFailureAsync({ Id = 0L; ProjectId = "p1"; Title = "First failure"; Description = "d1"; Error = "e1"; Attempt = "a1"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    let! second = learning.RecordFailureAsync({ Id = 0L; ProjectId = "p1"; Title = "Second failure"; Description = "d2"; Error = "e2"; Attempt = "a2"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    Assert.True(second.Id > first.Id)
+    let! items = learning.ListFailuresAsync(Some "p1", 10, CancellationToken.None)
+    Assert.Equal(2, items.Length)
+    Assert.Equal("Second failure", items.Head.Title)
+}
+
+let private failure title description error attempt : FailureRecord =
+    { Id = 0L; ProjectId = "p1"; Title = title; Description = description; Error = error; Attempt = attempt; CreatedAt = DateTimeOffset.UtcNow }
+
+[<Fact>]
+let ``failure search finds the matching attempt, not the newest`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! _ = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Upgrade React" "Fix hydration in the header" "Text content mismatch" "npm install react@latest", CancellationToken.None)
+    let! hits = learning.SearchFailuresAsync("why is the database locked", Some "p1", 5, CancellationToken.None)
+    Assert.Equal(1, hits.Length)
+    Assert.Equal("Raise SQLite busy timeout", hits.Head.Title)
+    let! byAttempt = learning.SearchFailuresAsync("busy_timeout", None, 5, CancellationToken.None)
+    Assert.Equal(1, byAttempt.Length)
+    let! otherProject = learning.SearchFailuresAsync("database locked", Some "p2", 5, CancellationToken.None)
+    Assert.Empty(otherProject)
+}
+
+let private workflow evidence : WorkflowRecord =
+    { Id = 0L; ProjectId = "p1"; Title = "Cache builds"; Description = "d"; Plan = "p"; Result = "r"; Tags = []; Verified = true; Evidence = evidence; CreatedAt = DateTimeOffset.UtcNow }
+
+[<Fact>]
+let ``workflows are only verified when evidence is given`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! unproven = learning.RecordWorkflowAsync(workflow "  ", CancellationToken.None)
+    Assert.False(unproven.Verified)
+    let! proven = learning.RecordWorkflowAsync(workflow "commit abc123, 60 tests pass", CancellationToken.None)
+    Assert.True(proven.Verified)
+    let! found = learning.SearchWorkflowsAsync("cache builds", Some "p1", 5, CancellationToken.None)
+    let stored = found |> List.find (fun w -> w.Id = proven.Id)
+    Assert.True(stored.Verified)
+    Assert.Equal("commit abc123, 60 tests pass", stored.Evidence)
+}
+
+[<Fact>]
+let ``v1 databases gain the evidence column and keep their workflows`` () : Task = task {
+    let db = mkDbPath ()
+    Directory.CreateDirectory(Path.GetDirectoryName db) |> ignore
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <-
+            "CREATE TABLE workflows (Id INTEGER PRIMARY KEY AUTOINCREMENT, ProjectId TEXT NOT NULL, Title TEXT NOT NULL, Description TEXT NOT NULL, Plan TEXT NOT NULL, Result TEXT NOT NULL, Tags TEXT NOT NULL, Verified INTEGER NOT NULL, CreatedAt TEXT NOT NULL);
+             INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt) VALUES ('p1', 'Old workflow', 'd', 'p', 'r', '[]', 1, '2026-01-01T00:00:00.0000000+00:00')"
+        cmd.ExecuteNonQuery() |> ignore
+    let learning = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient) :> ILearningStore
+    let! found = learning.SearchWorkflowsAsync("old workflow", Some "p1", 5, CancellationToken.None)
+    Assert.Equal("Old workflow", found.Head.Title)
+    Assert.False(found.Head.Verified)
+}
+
+[<Fact>]
+let ``query tokens drop filler words unless nothing else is left`` () =
+    Assert.Equal<string list>([ "users"; "log" ], Text.queryTokens "how do users log in")
+    Assert.Equal<string list>([ "how"; "do"; "we" ], Text.queryTokens "how do we")
+
+let private mkAuditEvent (i: int) : AuditEvent =
+    {
+        Timestamp = DateTimeOffset.UtcNow
+        Actor = "tester"
+        Action = "test.action"
+        Resource = "unit"
+        Outcome = "ok"
+        Detail = sprintf "event %d" i
+    }
+
+[<Fact>]
+let ``audit log stores events newest first`` () : Task = task {
+    let store, _ = mkStore ()
+    let audit = store :> IAuditLog
+    do! audit.WriteAsync(mkAuditEvent 1, CancellationToken.None)
+    do! audit.WriteAsync(mkAuditEvent 2, CancellationToken.None)
+    do! audit.WriteAsync(mkAuditEvent 3, CancellationToken.None)
+    let! events = audit.ListAsync(2, CancellationToken.None)
+    Assert.Equal(2, events.Length)
+    Assert.Equal("event 3", events.Head.Detail)
+    Assert.Equal("event 2", events.[1].Detail)
+}
+
+[<Fact>]
+let ``hash embedder is deterministic and normalizes vectors`` () =
+    let embedder = HashEmbedder()
+    let a = embedder.Embed "SQLite database storage"
+    let b = embedder.Embed "SQLite database storage"
+    let c = embedder.Embed "completely different topic"
+    Assert.Equal(256, a.Length)
+    Assert.Equal<float32>(a, b)
+    let norm = a |> Array.sumBy (fun x -> float x * float x) |> sqrt
+    Assert.InRange(norm, 0.999, 1.001)
+    let sim = Vectors.cosine a b
+    let unrelated = Vectors.cosine a c
+    Assert.InRange(sim, 0.999, 1.001)
+    Assert.True(unrelated < sim)
+    let empty : float32 array = [||]
+    Assert.Equal(0.0, Vectors.cosine empty a)

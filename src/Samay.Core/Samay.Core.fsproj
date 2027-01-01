@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>Samay.Core</PackageId>
+    <Description>Core domain model, ports, configuration and agent loop for the Samay modular AI development platform.</Description>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Domain.fs" />
+    <Compile Include="Formatting.fs" />
+    <Compile Include="Ports.fs" />
+    <Compile Include="Config.fs" />
+    <Compile Include="TaskEngine.fs" />
+    <Compile Include="ToolRegistry.fs" />
+    <Compile Include="AgentLoop.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FSharp.SystemTextJson" Version="1.4.34" />
+  </ItemGroup>
+
+</Project>
