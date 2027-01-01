@@ -15,6 +15,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 - Folder indexing covers additional code and text formats, including Kotlin, Swift, Ruby, PHP, Scala, Lua, Zig, PowerShell, MDX and plain text.
 - `samay failures get <id>` and `samay workflows get <id>` show one record, and `samay doctor --json` prints its report as JSON and respects `--hook-command`.
 - Searching older failures or workflows recomputes and saves missing embeddings for next time.
+- Single-file release binaries bundle the SQLite native library and smoke-test the database at publish time.
 - `samay backup <path>` copies the database consistently, including recent WAL writes.
 - Partial `embeddings` objects in config files load correctly, `SAMAY_EMBEDDINGS_KIND` selects `local` or `hash`, and `--hook-command` sets the command stored by Claude Code hook install/uninstall.
 - `memory recent` and `memory_recent` accept a `--kind` / `kind` filter.

@@ -44,6 +44,24 @@ Add Samay to your MCP client:
 }
 ```
 
+For OpenCode, add a local server to `~/.config/opencode/opencode.jsonc`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "samay": {
+        "type": "local",
+        "command": ["samay", "mcp"]
+      }
+    }
+  }
+}
+```
+
+`opencode mcp list` should then show `samay connected`.
+
 The client then has these tools:
 
 | Tools | Use |
