@@ -6,7 +6,7 @@ building release artifacts on a connected machine and moving them into an isolat
 ## 1. Build artifacts (connected machine)
 
 ```bash
-dotnet publish src/Samay.Cli/Samay.Cli.fsproj -c Release -r linux-x64 --self-contained true \
+dotnet publish src/Samay.Cli -c Release -f net11.0 -r linux-x64 --self-contained true \
   -p:PublishSingleFile=true -o dist/samay
 ```
 
@@ -16,13 +16,13 @@ to the target machine — no SDK or package feed is required to run it.
 For framework-dependent deployments (smaller, needs the .NET 11 runtime preinstalled):
 
 ```bash
-dotnet publish src/Samay.Cli/Samay.Cli.fsproj -c Release -o dist/samay-fd
+dotnet publish src/Samay.Cli -c Release -f net11.0 -o dist/samay-fd
 ```
 
 NuGet packages for embedding Samay in other .NET apps:
 
 ```bash
-dotnet pack Samay.sln -c Release -o artifacts/packages
+dotnet pack -c Release -o artifacts/packages
 # copy artifacts/packages/*.nupkg into an offline feed folder on the target machine:
 #   dotnet restore --source /opt/samay/nuget
 ```

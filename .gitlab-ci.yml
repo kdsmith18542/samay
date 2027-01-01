@@ -1,8 +1,0 @@
-# Builds, tests, packs and checks Samay. The jobs are in .gitlab/ci/gate.yml.
-include:
-  - local: .gitlab/ci/gate.yml
-
-stages:
-  - build
-  - test
-  - package

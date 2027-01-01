@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <PackageId>Samay.Core</PackageId>
-    <Description>Core domain model, ports, configuration and agent loop for the Samay modular AI development platform.</Description>
+    <Description>Core domain model, ports, configuration and agent loop for Samay.</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 

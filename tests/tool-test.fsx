@@ -1,6 +1,6 @@
-// End-to-end conformance for the installed Samay.Cli tool: CLI smoke checks and MCP over stdio.
+// Tests an installed samay command: CLI smoke checks and MCP over stdio.
 // Requires no network, model server or external service.
-// Usage: dotnet fsi .gitlab/ci/conformance.fsx <path-to-samay-tool>
+// Usage: dotnet fsi tests/tool-test.fsx <path-to-samay>
 open System
 open System.Diagnostics
 open System.IO
@@ -21,7 +21,7 @@ let rec findRoot (dir: string) =
 
 let args = fsi.CommandLineArgs |> Array.skip 1
 if args.Length <> 1 then
-    eprintfn "usage: dotnet fsi .gitlab/ci/conformance.fsx <path-to-samay-tool>"
+    eprintfn "usage: dotnet fsi tests/tool-test.fsx <path-to-samay>"
     exit 2
 
 let toolPath = Path.GetFullPath args.[0]
@@ -149,7 +149,7 @@ let checks () =
     let cliDb = Path.Combine(tempRoot, "cli.db")
     let code, out, err =
         run tempRoot toolPath
-            [ "memory"; "add"; "Conformance smoke"; "Stored by the GitLab gate."
+            [ "memory"; "add"; "Conformance smoke"; "Stored by the tool test."
               "--config"; configPath; "--db"; cliDb; "--project-id"; "conformance"; "--json" ]
             None 60000
     checkExit "samay memory add" code out err
@@ -186,10 +186,10 @@ let checks () =
     // 4. MCP over stdio.
     let mcpDb = Path.Combine(tempRoot, "mcp.db")
     let requests =
-        [ """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gitlab-conformance","version":"1"}}}"""
+        [ """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"samay-tool-test","version":"1"}}}"""
           """{"jsonrpc":"2.0","method":"notifications/initialized"}"""
           """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""
-          """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"MCP conformance","content":"Stored over stdio by the GitLab gate.","projectId":"conformance"}}}"""
+          """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"MCP conformance","content":"Stored over stdio by the tool test.","projectId":"conformance"}}}"""
           """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"MCP conformance","projectId":"conformance"}}}"""
           """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"project_context","arguments":{"projectId":"conformance","query":"MCP conformance"}}}"""
           """{"jsonrpc":"2.0","id":6,"method":"ping"}"""
@@ -306,14 +306,14 @@ let checks () =
 try
     checks ()
     cleanup ()
-    printfn "conformance: passed"
+    printfn "tool test: passed"
     exit 0
 with
 | ConformanceFailure message ->
     cleanup ()
-    eprintfn "conformance: FAIL: %s" message
+    eprintfn "tool test: FAIL: %s" message
     exit 1
 | ex ->
     cleanup ()
-    eprintfn "conformance: FAIL: unexpected %s: %s" (ex.GetType().Name) ex.Message
+    eprintfn "tool test: FAIL: unexpected %s: %s" (ex.GetType().Name) ex.Message
     exit 1

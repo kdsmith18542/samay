@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Samay.Agent/Samay.Agent.fsproj" />
+    <Project Path="src/Samay.Cli/Samay.Cli.fsproj" />
+    <Project Path="src/Samay.Core/Samay.Core.fsproj" />
+    <Project Path="src/Samay.Mcp/Samay.Mcp.fsproj" />
+    <Project Path="src/Samay.Memory/Samay.Memory.fsproj" />
+    <Project Path="src/Samay.Providers/Samay.Providers.fsproj" />
+    <Project Path="src/Samay.Tools/Samay.Tools.fsproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Samay.Core.Tests/Samay.Core.Tests.fsproj" />
+    <Project Path="tests/Samay.Mcp.Tests/Samay.Mcp.Tests.fsproj" />
+    <Project Path="tests/Samay.Memory.Tests/Samay.Memory.Tests.fsproj" />
+  </Folder>
+</Solution>

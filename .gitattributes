@@ -9,6 +9,7 @@
 *.csproj text eol=lf
 *.props text eol=lf
 *.targets text eol=lf
+*.slnx text eol=lf
 *.sln text eol=lf
 *.json text eol=lf
 *.md text eol=lf
@@ -24,6 +25,9 @@
 *.csv text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
+
+# Retired code, left out of GitHub's language statistics.
+legacy/** linguist-vendored
 
 # Windows-only scripts keep CRLF if they are added later.
 *.bat text eol=crlf

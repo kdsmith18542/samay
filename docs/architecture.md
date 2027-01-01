@@ -4,7 +4,7 @@
 
 Samay is a local MCP memory server for coding agents, focused on failed attempts and proven workflows.
 It is built from small .NET libraries (the toolkit) that can also be embedded directly.
-See [PLAN.md](PLAN.md) for scope.
+See [the plan](plan.md) for scope.
 
 ## Dependency rule
 

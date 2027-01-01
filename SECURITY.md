@@ -2,59 +2,36 @@
 
 ## Supported versions
 
-Samay is early (0.1.0) and has no tagged or published release yet. Security fixes land on the
-default branch (`main` once the modular branch is merged) and in the next version. `legacy/` is
-not built, tested or shipped, and receives no fixes.
+Samay is in development and has no published version yet. Security fixes go into the `main` branch. The code in `legacy` isn't built or shipped and gets no fixes.
 
 ## Reporting a vulnerability
 
-Please do not report a vulnerability in a public issue, merge request or discussion.
-
-This repository is hosted on GitLab. Open a **confidential** issue at
-<https://gitlab.com/grywrm1337/samay/-/issues/new> and tick **This issue is confidential** before
-submitting. If you cannot create a confidential issue, open a minimal public issue asking for a
-private channel, without details of the problem.
+Please don't report a vulnerability in a public issue, pull request or discussion. [Report it privately on GitHub](https://github.com/kdsmith18542/samay/security/advisories/new) instead. You need a GitHub account, and only you and the maintainer can see the report.
 
 Please include:
 
-- the commit or version, the .NET SDK version, and the operating system
-- the command, configuration or MCP messages needed to reproduce the problem
+- the commit or version, the .NET version and the operating system
+- the command, settings or MCP messages that show the problem
 - what an attacker could do with it
 
-Do not include real API keys, tokens, private data or your `~/.samay/samay.db`. Use a temporary
-database (`--db /tmp/samay-test.db`) and `--mock` for examples. This is a best-effort project with
-no response-time guarantee; please keep the report private until a fix is available.
+Don't send real API keys or your own `samay.db`. Use a temporary database (`--db /tmp/samay-test.db`) and `--mock` for the example.
+
+The maintainer will answer in the report, and you can work on the fix together there. Please keep the problem private until a fix is out. The published advisory can credit you if you like.
 
 ## What counts as a vulnerability
 
 For example:
 
-- a file tool that reads or writes outside the workspace (including through symlinks), or writes
-  when writes are disabled
-- the git or shell tool doing more than documented, or the shell tool running while disabled
-- `SAMAY_OFFLINE=true` accepting a non-loopback provider or embedding URL
-- API keys or memory contents leaking into diagnostics, MCP stdout or error messages
-- a malformed MCP message or malicious repository causing code execution, unbounded memory use or
-  a crash loop
-- SQLite handling that lets one project read or delete another project's memories
-- a release package or tool containing unexpected files or commands (once packages are published)
+- a file tool that reads or writes outside the workspace, including through symbolic links, or writes when writing is off
+- a git or shell tool that does more than documented, or a shell tool that runs while it is off
+- `SAMAY_OFFLINE=true` accepting a model or embeddings address that isn't on this machine
+- API keys or stored memories that leak into error messages or output
+- a malformed MCP message or a malicious repository that runs code or uses up memory
+- one project reading or deleting another project's memories
 
-These are documented limits, not vulnerabilities by themselves:
+These limits are known and documented, so they aren't vulnerabilities by themselves:
 
-- Shell commands are not sandboxed once `--allow-shell` is enabled. File writes and shell commands
-  are off by default. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the README.
-- Agents can be influenced by untrusted text in prompts, files or repositories; tool permissions
-  are the boundary.
-- Secrets are not yet redacted before memories are stored. That work is planned in
-  [docs/PLAN.md](docs/PLAN.md).
-- Remote LLM and embedding providers you configure receive the prompts and content sent to them.
-  Samay has no telemetry and makes no network calls unless a remote provider or embedding URL is
-  configured. `SAMAY_OFFLINE=true` checks URLs, not OS-level network access.
-- An embedding API key was previously committed and scrubbed from the tree; it still exists in git
-  history. Rotate it and consider history rewriting before making the repository public. See
-  [legacy/README.md](legacy/README.md) and [docs/PLAN.md](docs/PLAN.md).
-
-## Supported code
-
-Only the projects in `Samay.sln` under `src/` are supported. `legacy/` is reference material only;
-see [legacy/README.md](legacy/README.md).
+- Shell commands aren't sandboxed once `--allow-shell` is given.
+- Text in prompts, files and repositories can influence an agent. The tool permissions are the boundary.
+- Secrets [aren't removed](README.md#limitations) from what is stored.
+- A model or embeddings server that you set receives what is sent to it. `SAMAY_OFFLINE=true` checks addresses, not the system's network access.

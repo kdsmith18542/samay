@@ -1,14 +1,37 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!--
+      The projects in src are built for .NET 10 and .NET 11, and the tests for .NET 11. Setting SamayTfm, as a property or
+      an environment variable, builds everything for that version only: net10.0 needs just the .NET 10 SDK.
+    -->
+    <TargetFrameworks Condition="'$(SamayTfm)' == '' and $(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)src'))">net10.0;net11.0</TargetFrameworks>
+    <SamayTfm Condition="'$(SamayTfm)' == ''">net11.0</SamayTfm>
+    <TargetFramework Condition="'$(TargetFrameworks)' == ''">$(SamayTfm)</TargetFramework>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <LangVersion>latest</LangVersion>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The version that comes with the .NET 10 SDK, so projects built with either SDK can use the libraries. -->
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+    <FSharpCoreVersion>10.1.300</FSharpCoreVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
     <Version>0.1.0</Version>
-    <Authors>Samay</Authors>
-    <Company>Samay</Company>
-    <RepositoryUrl>https://gitlab.com/grywrm1337/samay</RepositoryUrl>
+    <Authors>grywrm</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/kdsmith18542/samay</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/kdsmith18542/samay/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <RepositoryUrl>https://github.com/kdsmith18542/samay</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <!-- Puts the commit in the package. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <!-- Symbols and source links go inside each library, so a debugger can fetch the exact source from GitHub. -->
+    <DebugType>embedded</DebugType>
+    <!-- Nothing is a package unless its project says so; every project in src does. -->
     <IsPackable>false</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FSharp.Core" Version="$(FSharpCoreVersion)" />
+  </ItemGroup>
 </Project>
