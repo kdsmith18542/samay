@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Samay is in development and has no published version yet. Security fixes go into the `main` branch. The code in `legacy` isn't built or shipped and gets no fixes.
+Samay is in development and has no published version yet. Security fixes go into the `main` branch.
 
 ## Reporting a vulnerability
 

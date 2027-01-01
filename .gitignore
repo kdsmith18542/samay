@@ -27,11 +27,9 @@ build.out
 *.sqlite-shm
 *.sqlite-wal
 config.json
-!legacy/config.json
 
 # Node / VS Code extension
 node_modules/
-legacy/product-d/samay-vscode-extension/out/
 *.vsix
 
 # Private notes, kept on this computer only

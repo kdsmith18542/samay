@@ -26,9 +26,6 @@
 .gitignore text eol=lf
 .gitattributes text eol=lf
 
-# Retired code, left out of GitHub's language statistics.
-legacy/** linguist-vendored
-
 # Windows-only scripts keep CRLF if they are added later.
 *.bat text eol=crlf
 *.cmd text eol=crlf

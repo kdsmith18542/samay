@@ -18,4 +18,4 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Removed
 
-- The HTTP API and the VS Code extension. Their code is in `legacy/product-d`.
+- The HTTP API and the VS Code extension. Their code is in the Git history, up to commit `cc31c95`.

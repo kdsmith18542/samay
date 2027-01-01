@@ -12,7 +12,6 @@
 | `src/Samay.Mcp` | the MCP server |
 | `src/Samay.Cli` | the [`samay` command](command-line.md) |
 | `tests` | unit tests, and the tests of the packages and the installed tool |
-| `legacy` | retired code, kept for reference; not built or tested |
 
 ## Building and testing
 
