@@ -8,7 +8,7 @@ open Samay.Memory
 open Samay.Providers
 open Samay.Tools
 
-/// The composition root of the Samay agent. Product B ("toolkit") uses this directly.
+/// The composition root of the Samay agent. The toolkit entry point.
 type SamayAgent(
     config: SamayConfig,
     llm: ILLMClient,
@@ -32,8 +32,8 @@ type SamayAgent(
             MaxSteps = defaultArg maxSteps config.Agent.MaxSteps
             UseMemory = config.Agent.UseMemory
             WorkingDirectory = workingDirectory
-            AllowWrite = config.Server.AllowWrite
-            AllowShell = config.Server.AllowShell
+            AllowWrite = config.Tools.AllowWrite
+            AllowShell = config.Tools.AllowShell
         }
         this.RunAsync(request, (fun _ -> ()), defaultArg ct CancellationToken.None)
 
@@ -48,13 +48,14 @@ type SamayAgent(
         }
         AgentLoop.runAsync deps request onStep ct
 
-    /// Combined project context (memory hits + matching workflows).
+    /// Combined project context (failed attempts, memory hits and matching workflows).
     member _.BuildContextAsync(projectId: string, query: string, ?limit: int, ?ct: CancellationToken) : Task<string> = task {
         let limit = defaultArg limit 5
         let ct = defaultArg ct CancellationToken.None
         let! hits = memory.SearchAsync({ Query = query; ProjectId = Some projectId; Kind = None; Limit = limit }, ct)
         let! workflows = learning.SearchWorkflowsAsync(query, Some projectId, limit, ct)
-        return Formatting.formatContext hits workflows
+        let! failures = learning.SearchFailuresAsync(query, Some projectId, limit, ct)
+        return Formatting.formatContext hits workflows failures
     }
 
 /// Factory functions for building a Samay agent from configuration or explicit components.
@@ -102,12 +103,12 @@ module SamayAgent =
         let audit = store :> IAuditLog
         memory.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
         let toolList =
-            DefaultTools.forPolicy config.Server.AllowWrite config.Server.AllowShell
+            DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell
             @ MemoryTools.create memory learning
         let registry = ToolRegistry(toolList)
         SamayAgent(config, llm, memory, learning, audit, registry)
 
-    /// Create a SQLite-backed store with the configured embedder (shared by the MCP and API surfaces).
+    /// Create a SQLite-backed store with the configured embedder (shared by the MCP server and CLI).
     let createStore (config: SamayConfig) : SqliteMemoryStore * IEmbeddingClient =
         let embedder = createEmbedder config
         let store = SqliteMemoryStore(config.DbPath, embedder)

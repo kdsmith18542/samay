@@ -90,8 +90,8 @@ let ``memories persist across store instances`` () : Task = task {
 let ``workflow search finds the most similar recorded workflow`` () : Task = task {
     let store, _ = mkStore ()
     let learning = store :> ILearningStore
-    let! _ = learning.RecordWorkflowAsync({ Id = 0L; ProjectId = "p1"; Title = "Fix flaky pytest fixtures"; Description = "Tests intermittently failed because fixtures were shared."; Plan = "Make fixtures function-scoped and reset state."; Result = "Tests stable."; Tags = [ "pytest"; "testing" ]; Verified = true; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
-    let! _ = learning.RecordWorkflowAsync({ Id = 0L; ProjectId = "p1"; Title = "Add dark mode toggle"; Description = "Theme switching in the settings UI."; Plan = "Add CSS variables and persist preference."; Result = "Toggle shipped."; Tags = [ "ui" ]; Verified = true; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    let! _ = learning.RecordWorkflowAsync({ Id = 0L; ProjectId = "p1"; Title = "Fix flaky pytest fixtures"; Description = "Tests intermittently failed because fixtures were shared."; Plan = "Make fixtures function-scoped and reset state."; Result = "Tests stable."; Tags = [ "pytest"; "testing" ]; Verified = true; Evidence = "tests pass"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    let! _ = learning.RecordWorkflowAsync({ Id = 0L; ProjectId = "p1"; Title = "Add dark mode toggle"; Description = "Theme switching in the settings UI."; Plan = "Add CSS variables and persist preference."; Result = "Toggle shipped."; Tags = [ "ui" ]; Verified = true; Evidence = "tests pass"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
     let! results = learning.SearchWorkflowsAsync("pytest fixtures failing intermittently", Some "p1", 5, CancellationToken.None)
     Assert.NotEmpty(results)
     Assert.Equal("Fix flaky pytest fixtures", results.Head.Title)
@@ -109,6 +109,64 @@ let ``failures can be recorded and listed newest first`` () : Task = task {
     Assert.Equal(2, items.Length)
     Assert.Equal("Second failure", items.Head.Title)
 }
+
+let private failure title description error attempt : FailureRecord =
+    { Id = 0L; ProjectId = "p1"; Title = title; Description = description; Error = error; Attempt = attempt; CreatedAt = DateTimeOffset.UtcNow }
+
+[<Fact>]
+let ``failure search finds the matching attempt, not the newest`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! _ = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Upgrade React" "Fix hydration in the header" "Text content mismatch" "npm install react@latest", CancellationToken.None)
+    let! hits = learning.SearchFailuresAsync("why is the database locked", Some "p1", 5, CancellationToken.None)
+    Assert.Equal(1, hits.Length)
+    Assert.Equal("Raise SQLite busy timeout", hits.Head.Title)
+    let! byAttempt = learning.SearchFailuresAsync("busy_timeout", None, 5, CancellationToken.None)
+    Assert.Equal(1, byAttempt.Length)
+    let! otherProject = learning.SearchFailuresAsync("database locked", Some "p2", 5, CancellationToken.None)
+    Assert.Empty(otherProject)
+}
+
+let private workflow evidence : WorkflowRecord =
+    { Id = 0L; ProjectId = "p1"; Title = "Cache builds"; Description = "d"; Plan = "p"; Result = "r"; Tags = []; Verified = true; Evidence = evidence; CreatedAt = DateTimeOffset.UtcNow }
+
+[<Fact>]
+let ``workflows are only verified when evidence is given`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! unproven = learning.RecordWorkflowAsync(workflow "  ", CancellationToken.None)
+    Assert.False(unproven.Verified)
+    let! proven = learning.RecordWorkflowAsync(workflow "commit abc123, 60 tests pass", CancellationToken.None)
+    Assert.True(proven.Verified)
+    let! found = learning.SearchWorkflowsAsync("cache builds", Some "p1", 5, CancellationToken.None)
+    let stored = found |> List.find (fun w -> w.Id = proven.Id)
+    Assert.True(stored.Verified)
+    Assert.Equal("commit abc123, 60 tests pass", stored.Evidence)
+}
+
+[<Fact>]
+let ``v1 databases gain the evidence column and keep their workflows`` () : Task = task {
+    let db = mkDbPath ()
+    Directory.CreateDirectory(Path.GetDirectoryName db) |> ignore
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <-
+            "CREATE TABLE workflows (Id INTEGER PRIMARY KEY AUTOINCREMENT, ProjectId TEXT NOT NULL, Title TEXT NOT NULL, Description TEXT NOT NULL, Plan TEXT NOT NULL, Result TEXT NOT NULL, Tags TEXT NOT NULL, Verified INTEGER NOT NULL, CreatedAt TEXT NOT NULL);
+             INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt) VALUES ('p1', 'Old workflow', 'd', 'p', 'r', '[]', 1, '2026-01-01T00:00:00.0000000+00:00')"
+        cmd.ExecuteNonQuery() |> ignore
+    let learning = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient) :> ILearningStore
+    let! found = learning.SearchWorkflowsAsync("old workflow", Some "p1", 5, CancellationToken.None)
+    Assert.Equal("Old workflow", found.Head.Title)
+    Assert.False(found.Head.Verified)
+}
+
+[<Fact>]
+let ``query tokens drop filler words unless nothing else is left`` () =
+    Assert.Equal<string list>([ "users"; "log" ], Text.queryTokens "how do users log in")
+    Assert.Equal<string list>([ "how"; "do"; "we" ], Text.queryTokens "how do we")
 
 let private mkAuditEvent (i: int) : AuditEvent =
     {

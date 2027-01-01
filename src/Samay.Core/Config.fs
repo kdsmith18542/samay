@@ -32,13 +32,9 @@ type AgentSettings = {
     UseMemory: bool
 }
 
+/// What agent tools may do. Both permissions are opt-in.
 [<CLIMutable>]
-type ServerSettings = {
-    BindAddress: string
-    Port: int
-    RequireAuth: bool
-    ApiKeys: string list
-    AllowedRoots: string list
+type ToolPolicy = {
     AllowWrite: bool
     AllowShell: bool
 }
@@ -51,7 +47,7 @@ type SamayConfig = {
     Provider: ProviderConfig
     Embeddings: EmbeddingConfig option
     Agent: AgentSettings
-    Server: ServerSettings
+    Tools: ToolPolicy
 }
 
 /// Configuration loading and environment overrides.
@@ -82,15 +78,7 @@ module Config =
             }
             Embeddings = None
             Agent = { MaxSteps = 8; MaxContextChars = 12000; UseMemory = true }
-            Server = {
-                BindAddress = "127.0.0.1"
-                Port = 5000
-                RequireAuth = false
-                ApiKeys = []
-                AllowedRoots = []
-                AllowWrite = true
-                AllowShell = false
-            }
+            Tools = { AllowWrite = false; AllowShell = false }
         }
 
     let rec private mergeNodes (baseNode: JsonNode) (overrideNode: JsonNode) : JsonNode =
@@ -141,12 +129,6 @@ module Config =
             | true, f -> f
             | _ -> fallback
 
-    let private splitList (s: string) =
-        s.Split([| ','; ';' |], StringSplitOptions.RemoveEmptyEntries)
-        |> Array.map (fun x -> x.Trim())
-        |> Array.filter (fun x -> x <> "")
-        |> List.ofArray
-
     /// True when the URL host is loopback (localhost / 127.x / ::1).
     let isLoopbackUrl (url: string) : bool =
         try
@@ -185,21 +167,9 @@ module Config =
                     Dimensions = envInt "SAMAY_EMBEDDINGS_DIMENSIONS" 384
                 }
             | None -> cfg.Embeddings
-        let server =
-            { cfg.Server with
-                BindAddress = envOr "SAMAY_BIND" cfg.Server.BindAddress
-                Port = envInt "SAMAY_PORT" cfg.Server.Port
-                RequireAuth = envBool "SAMAY_REQUIRE_AUTH" cfg.Server.RequireAuth
-                ApiKeys =
-                    match envOpt "SAMAY_API_KEYS" with
-                    | Some v -> splitList v
-                    | None -> cfg.Server.ApiKeys
-                AllowedRoots =
-                    match envOpt "SAMAY_ALLOWED_ROOTS" with
-                    | Some v -> splitList v
-                    | None -> cfg.Server.AllowedRoots
-                AllowWrite = envBool "SAMAY_ALLOW_WRITE" cfg.Server.AllowWrite
-                AllowShell = envBool "SAMAY_ALLOW_SHELL" cfg.Server.AllowShell }
+        let tools =
+            { AllowWrite = envBool "SAMAY_ALLOW_WRITE" cfg.Tools.AllowWrite
+              AllowShell = envBool "SAMAY_ALLOW_SHELL" cfg.Tools.AllowShell }
         let agent =
             { cfg.Agent with
                 MaxSteps = envInt "SAMAY_MAX_STEPS" cfg.Agent.MaxSteps
@@ -214,7 +184,7 @@ module Config =
             Provider = provider
             Embeddings = embeddings
             Agent = agent
-            Server = server }
+            Tools = tools }
 
     /// Load configuration from an optional JSON file, layered over defaults, then environment overrides.
     let load (configPath: string option) : SamayConfig =

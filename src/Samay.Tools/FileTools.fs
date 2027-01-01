@@ -137,11 +137,12 @@ type SearchFilesTool() =
                         elif Directory.Exists full then
                             let rec walk (dir: string) (acc: ResizeArray<string>) =
                                 try
+                                    // Links are skipped: they can leave the workspace or loop.
                                     for f in Directory.EnumerateFiles dir do
-                                        acc.Add f
+                                        if isNull (FileInfo(f).LinkTarget) then acc.Add f
                                     for d in Directory.EnumerateDirectories dir do
                                         let name = Path.GetFileName d
-                                        if not (ArgHelpers.skippedDirs.Contains name) then walk d acc
+                                        if not (ArgHelpers.skippedDirs.Contains name) && isNull (DirectoryInfo(d).LinkTarget) then walk d acc
                                 with _ -> ()
                             let acc = ResizeArray<string>()
                             walk full acc

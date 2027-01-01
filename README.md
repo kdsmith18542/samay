@@ -1,48 +1,32 @@
 # Samay
 
-**One kernel, three products.** Samay is a local-first, modular AI development platform built in F#/.NET.
-The same core modules power an MCP memory server, an embeddable .NET agent toolkit, and a hardened
-local API for air-gapped/enterprise use.
+A local memory for coding agents that remembers **what failed** and **what was proven to work**.
 
-| Product | What it is | Project(s) |
+Samay runs as an MCP server for Claude Code, OpenCode, Cline or any other MCP client. Everything is
+stored in one SQLite file on your machine.
+
+| Part | What it is | Project(s) |
 |---|---|---|
-| **A — Samay Memory** | MCP server exposing persistent project memory + workflow learning to Claude Code, OpenCode, Cline, or any MCP client | `Samay.Mcp` (library) + `samay mcp` |
-| **B — Samay Toolkit** | Embeddable .NET library: agent loop, memory store, LLM/embedding providers, policy-gated tools | `Samay.Core`, `Samay.Memory`, `Samay.Providers`, `Samay.Tools`, `Samay.Agent` |
-| **D — Samay Enterprise** | Local-first HTTP API with API-key auth, audit log, workspace confinement and offline enforcement | `Samay.Api` + `samay serve` / `samay ask` / `samay doctor` |
+| **Samay Memory** | The product: an MCP server for failed attempts, proven workflows and project memory | `Samay.Mcp` + `samay mcp` |
+| **Samay Toolkit** | The .NET libraries it is built on: memory store, providers, policy-gated tools, agent loop | `Samay.Core`, `Samay.Memory`, `Samay.Providers`, `Samay.Tools`, `Samay.Agent` |
+
+See [docs/PLAN.md](docs/PLAN.md) for direction and milestones.
 
 ---
 
 ## Architecture
 
 ```
-                 ┌──────────────────────────────────────────────┐
-                 │              Samay.Core  (product B)         │
-                 │  domain · ports · config · agent loop ·      │
-                 │  task engine · tool registry · formatting    │
-                 └───────────────────────┬──────────────────────┘
-                                         │ ports (ILLMClient, IMemoryStore,
-        ┌──────────────────┬─────────────┼──────────────┬──────────────────┐
-        ▼                  ▼             ▼              ▼                  ▼
-  Samay.Memory       Samay.Providers  Samay.Tools   (adapters implement the Core ports)
-  SQLite, hybrid     OpenAI-compatible,  fs_read/write,
-  retrieval, audit   Anthropic, HTTP     fs_list/search, git,
-  workflows          embeddings, mock    shell (policy-gated)
-        └──────────────────┴─────────────┬──────────────┴──────────────────┘
-                                         ▼
-                                 Samay.Agent  (product B)
-                           composition root / toolkit facade
-                         ┌───────────────┼────────────────┐
-                         ▼               ▼                ▼
-                  Samay.Mcp (A)    Samay.Api (D)     Samay.Cli (all)
-                  JSON-RPC stdio   ASP.NET Core      `samay mcp | ask | memory |
-                  memory tools     local API         workflows | failures | serve |
-                                                      doctor | init`
+Samay.Core                          domain, ports, config, agent loop
+   ├── Samay.Memory                 SQLite store, search, failures, workflows
+   ├── Samay.Providers              OpenAI-compatible, Anthropic, embeddings, mock
+   └── Samay.Tools                  workspace-confined files, git, shell
+          └── Samay.Agent           wires the above together
+Samay.Mcp  (uses Core)              MCP server
+Samay.Cli  (uses Agent and Mcp)     the `samay` command
 ```
 
-Dependency rule: `Core` depends on nothing internal; adapters depend only on `Core`; `Samay.Agent`
-composes adapters; products (`Mcp`, `Api`, `Cli`) are thin shells over `Samay.Agent`/`Samay.Memory`.
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module contracts, data model, endpoints and MCP tools.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module contracts, data model and MCP tools.
 
 ---
 
@@ -58,15 +42,12 @@ src/
   Samay.Tools/       workspace-confined file tools, read-only git, opt-in shell, static scan (NuGet: Samay.Tools)
   Samay.Agent/       composition root, memory tools, project indexer & code chunking       (NuGet: Samay.Agent)
   Samay.Mcp/         MCP server core (JSON-RPC 2.0 over stdio)                              (NuGet: Samay.Mcp)
-  Samay.Api/         local-first HTTP API                                                   (NuGet: Samay.Api)
   Samay.Cli/         `samay` CLI (dotnet tool)                                              (NuGet: Samay.Cli)
 tests/
   Samay.Core.Tests/  agent loop, task engine, config, tools, providers, code scan, project indexer
   Samay.Memory.Tests/ store, hybrid ranking, workflows, failures, audit
   Samay.Mcp.Tests/   MCP protocol session (initialize, tools/list, tools/call, errors)
-  Samay.Api.Tests/   live Kestrel tests: auth, audit, workspace confinement, endpoints
-samay-vscode-extension/   VS Code extension, migrated to the new API (ask, code tasks, scan, index, stats)
-legacy/                   pre-modular snapshot for reference only (not built)
+legacy/                   retired code for reference only (not built)
 docs/                     architecture and guides
 ```
 
@@ -94,12 +75,16 @@ samay --version
 
 ---
 
-## Product A — MCP memory server
+## MCP memory server
 
-Any MCP-capable agent can share the Samay Brain (SQLite-backed project memory, verified workflows,
-failed attempts) through ten tools: `memory_store`, `memory_search`, `memory_recent`, `memory_get`,
-`memory_delete`, `workflow_record`, `workflow_search`, `failure_record`, `failures_list`,
-`project_context`.
+Any MCP client gets eleven tools:
+
+| Tools | Use |
+|---|---|
+| `failure_record`, `failure_search`, `failures_list` | Remember what did not work, and check before trying a fix |
+| `workflow_record`, `workflow_search` | Remember what worked. A workflow is only marked verified when `evidence` is given (test run, commit, output) |
+| `memory_store`, `memory_search`, `memory_recent`, `memory_get`, `memory_delete` | General project notes and decisions |
+| `project_context` | Failed attempts, memories and workflows for a task, in one call |
 
 **Run over stdio:**
 
@@ -148,7 +133,7 @@ printf '%s\n' \
 
 ---
 
-## Product B — .NET toolkit
+## .NET toolkit
 
 Reference the packages (or project references) and wire an agent in a few lines:
 
@@ -172,83 +157,18 @@ instances for tests or custom wiring; `MockLlmClient` is built in.
 
 ---
 
-## Product D — local-first / air-gapped API
+## CLI
 
-```bash
-# Offline smoke run with the mock provider; API keys turn authentication on automatically
-samay serve --urls http://127.0.0.1:5000 --api-key "$(openssl rand -hex 24)" --mock
+`samay mcp`, `samay ask "<prompt>"`, `samay memory add|search|recent|get|delete`, `samay failures search|list|record`,
+`samay workflows search|record`, `samay index`, `samay doctor`, `samay init`. Run `samay --help` for options.
 
-# Entity-style default: config file / env driven
-export SAMAY_API_KEYS="$(openssl rand -hex 24)"
-export SAMAY_OFFLINE=true
-export SAMAY_PROVIDER_KIND=openai-compatible
-export SAMAY_BASE_URL=http://localhost:8080/v1
-export SAMAY_MODEL=local-coder
-samay serve --bind 127.0.0.1 --port 5000
-```
+## Safety
 
-Security model:
-
-- **Auth**: `X-API-Key` or `Authorization: Bearer`; enforced when `RequireAuth=true`, when API keys are configured, or whenever the bind address is not loopback. A non-loopback bind with no keys refuses to start.
-- **Audit**: every authenticated request (and every rejected one) is appended to SQLite with a key fingerprint (never the raw key) and outcome.
-- **Workspace confinement**: `/api/agent/ask` only accepts `workingDirectory` inside `Server.AllowedRoots` (defaults to the server working directory).
-- **Least privilege tools**: write access (`AllowWrite`) and shell (`AllowShell`) are opt-in; shell is off by default.
-- **Offline enforcement**: `Offline=true` forbids non-loopback provider/embedding URLs at startup.
-- **No telemetry**, no external calls unless you configure a remote provider.
-
-Endpoints:
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | status, version, provider, offline flag, auth requirement (open) |
-| POST | `/api/agent/ask` | run the agent (`prompt`, optional `projectId`, `workingDirectory`, `maxSteps`, `useMemory`) |
-| POST | `/api/memory` | store a memory |
-| POST | `/api/memory/search` | hybrid search |
-| GET | `/api/memory/recent` | recent memories (`projectId`, `limit`) |
-| DELETE | `/api/memory/{id}` | delete a memory |
-| POST | `/api/workflows` | record a workflow |
-| POST | `/api/workflows/search` | search workflows |
-| POST | `/api/failures` / GET `/api/failures` | record/list failures |
-| POST | `/api/context` | combined memory + workflow context bundle |
-| POST | `/api/code/{explain,refactor,review,generate,docstring}` | code-assist tasks via the agent (text in → text out, no file writes) |
-| POST | `/api/code/scan` | deterministic static scan for TODO/FIXME/eval/console.log/debugger (`filePath`) |
-| POST | `/api/code/index` | index a project into memory (`projectPath`, `projectId`, `maxFiles`) + chunk large files |
-| GET | `/api/stats` | counts: memories, workflows, failures, project-index entries, code chunks |
-| GET | `/api/audit` | audit trail (`limit`) |
-
-Example:
-
-```bash
-curl -s http://127.0.0.1:5000/health
-curl -s -X POST http://127.0.0.1:5000/api/memory \
-  -H "X-API-Key: $SAMAY_API_KEY" -H "Content-Type: application/json" \
-  -d '{"projectId":"demo","title":"DB choice","content":"SQLite with WAL mode"}'
-curl -s -X POST http://127.0.0.1:5000/api/agent/ask \
-  -H "X-API-Key: $SAMAY_API_KEY" -H "Content-Type: application/json" \
-  -d '{"prompt":"What database do we use?","projectId":"demo"}'
-```
-
-CLI reference: `samay --help`. Other commands: `samay memory add|search|recent|get|delete`,
-`samay index [--project dir] [--project-id id] [--max-files n]`, `samay workflows search|record`,
-`samay failures list|record`, `samay doctor`, `samay init`,
-`samay ask "<prompt>" [--project dir] [--mock] [--max-steps n]`.
-
-### VS Code extension
-
-The extension (`samay-vscode-extension/`) now targets the modular API. Build it with:
-
-```bash
-cd samay-vscode-extension
-npm ci
-npm run compile        # or `npx tsc -p ./ --noEmit` to type-check
-```
-
-Settings: `samay.backendUrl` (default `http://localhost:5000`) and `samay.apiKey` (sent as `X-API-Key`;
-leave empty if your server runs on loopback without keys). Chat uses `/api/agent/ask`; Explain/Refactor/
-Review/Generate/Docstring use `/api/code/*`; scan-on-save uses `/api/code/scan`; Index Project uses
-`/api/code/index`; Brain stats use `/api/stats`. The legacy SignalR hub and issue-tracking endpoints
-were removed server-side, so the extension polls `/health` for connectivity and the Issues panel stays
-empty until issue workflows land (see roadmap).
+- File tools are confined to the workspace, including through symlinks.
+- File writes and shell commands are off by default (`--allow-write`, `--allow-shell`). Shell commands are not
+  sandboxed once enabled.
+- `SAMAY_OFFLINE=true` rejects provider and embedding URLs that are not on this machine.
+- No telemetry, and no network calls unless you configure a remote provider.
 
 ---
 
@@ -268,11 +188,7 @@ Precedence: defaults → config JSON (`--config`, `$SAMAY_CONFIG`, or `~/.samay/
 | Embeddings URL | `SAMAY_EMBEDDINGS_URL` | unset → built-in offline hash embedder |
 | Embeddings model/key/dims | `SAMAY_EMBEDDINGS_MODEL`, `_API_KEY`, `_DIMENSIONS` | `text-embedding-3-small`, unset, `384` |
 | Agent max steps | `SAMAY_MAX_STEPS` | `8` |
-| Server bind/port | `SAMAY_BIND`, `SAMAY_PORT` | `127.0.0.1`, `5000` |
-| Auth required | `SAMAY_REQUIRE_AUTH` | `false` |
-| API keys | `SAMAY_API_KEYS` (comma-separated) | `[]` |
-| Allowed roots | `SAMAY_ALLOWED_ROOTS` (comma-separated) | `[]` → server cwd |
-| Allow write / shell | `SAMAY_ALLOW_WRITE`, `SAMAY_ALLOW_SHELL` | `true`, `false` |
+| Allow write / shell | `SAMAY_ALLOW_WRITE`, `SAMAY_ALLOW_SHELL` | `false`, `false` |
 
 Any OpenAI-compatible local server works as the provider (llama.cpp server, Ollama, vLLM, LM Studio):
 point `SAMAY_BASE_URL` at `http://localhost:8080/v1` (or Ollama's `http://localhost:11434/v1`) and set
@@ -285,29 +201,11 @@ works even with small local models that lack native function calling.
 
 ---
 
-## Current status and roadmap
+## Status
 
-Working today (covered by 60 automated tests on **.NET 11**):
-
-- Core agent loop with memory retrieval, tool calls, step limits, audit hooks and offline/mock providers
-- SQLite Brain: memories, hybrid vector+lexical search, workflows, failures, audit log, WAL mode
-- MCP server (A) with 10 tools over stdio; verified by a full protocol session test
-- Local API (D) with auth, audit, allowed roots, offline enforcement, memory/workflow/failure/agent endpoints
-- Code assist endpoints + deterministic static scanner + project indexing/code chunking (idempotent, deterministic ids)
-- CLI: `mcp`, `ask`, `index`, `memory`, `workflows`, `failures`, `serve`, `doctor`, `init`
-- Sandboxed file tools, read-only git tool, opt-in shell tool, task engine
-- VS Code extension migrated to the modular API (health, chat, code tasks, scan, index, stats)
-
-Roadmap (updated):
-
-1. ~~Migrate the VS Code extension to the new API~~ — done (legacy SignalR hub replaced by health polling;
-   issue/task panels await the issue-workflow module).
-2. Port the remaining valuable legacy modules: ~~project indexing & code chunking~~ (done),
-   ~~static scan~~ (done); remaining: rule engine, issue/plan workflows, git diff/apply, optional ChromaDB adapter.
-3. MCP client support in `Samay.Mcp` (consume external MCP servers as agent tools) and optional HTTP/SSE transport.
-4. `dotnet pack` signing/publishing of the B packages to a NuGet feed; multi-target `net8.0;net11.0` if needed.
-5. Air-gapped deployment recipes — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (offline NuGet folder,
-   local model server, systemd units, security checklist).
+Early (0.1.0). The default offline embedder mostly matches exact words, so configure `SAMAY_EMBEDDINGS_URL`
+for better recall on reworded questions. Memories are saved when the agent calls a tool; automatic capture
+is planned. See [docs/PLAN.md](docs/PLAN.md).
 
 ## License
 

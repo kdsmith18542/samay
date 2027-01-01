@@ -66,7 +66,8 @@ type MemoryHit = {
     MatchedBy: string
 }
 
-/// A verified workflow captured for reuse on similar tasks.
+/// A workflow captured for reuse on similar tasks.
+/// Stores only keep Verified=true when Evidence says what proved it (test run, commit, command output).
 [<CLIMutable>]
 type WorkflowRecord = {
     Id: int64
@@ -77,6 +78,7 @@ type WorkflowRecord = {
     Result: string
     Tags: string list
     Verified: bool
+    Evidence: string
     CreatedAt: DateTimeOffset
 }
 
@@ -92,7 +94,7 @@ type FailureRecord = {
     CreatedAt: DateTimeOffset
 }
 
-/// Audit trail entry. Required for enterprise (air-gapped) deployments.
+/// Audit trail entry.
 [<CLIMutable>]
 type AuditEvent = {
     Timestamp: DateTimeOffset

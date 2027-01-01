@@ -40,9 +40,10 @@ type ILearningStore =
     abstract member RecordWorkflowAsync: workflow: WorkflowRecord * ct: CancellationToken -> Task<WorkflowRecord>
     abstract member SearchWorkflowsAsync: query: string * projectId: string option * limit: int * ct: CancellationToken -> Task<WorkflowRecord list>
     abstract member RecordFailureAsync: failure: FailureRecord * ct: CancellationToken -> Task<FailureRecord>
+    abstract member SearchFailuresAsync: query: string * projectId: string option * limit: int * ct: CancellationToken -> Task<FailureRecord list>
     abstract member ListFailuresAsync: projectId: string option * limit: int * ct: CancellationToken -> Task<FailureRecord list>
 
-/// Append-only audit log used by the API, agent and tools.
+/// Append-only audit log used by the agent and tools.
 type IAuditLog =
     abstract member WriteAsync: event: AuditEvent * ct: CancellationToken -> Task<unit>
     abstract member ListAsync: limit: int * ct: CancellationToken -> Task<AuditEvent list>

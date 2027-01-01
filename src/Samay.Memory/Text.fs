@@ -16,6 +16,19 @@ module Text =
             |> Array.distinct
             |> List.ofArray
 
+    let private stopWords =
+        set [ "an"; "and"; "are"; "as"; "at"; "be"; "by"; "can"; "did"; "do"; "does"; "for"; "from"; "had"; "has"; "have"
+              "how"; "in"; "is"; "it"; "its"; "of"; "on"; "or"; "our"; "should"; "that"; "the"; "their"; "this"; "to"
+              "up"; "us"; "was"; "we"; "were"; "what"; "when"; "where"; "which"; "who"; "why"; "will"; "with"; "you" ]
+
+    /// Query tokens without filler words, so "how do users log in" does not match on "in".
+    /// Falls back to every token when the query is only filler words.
+    let queryTokens (s: string) : string list =
+        let all = tokenize s
+        match all |> List.filter (fun t -> not (stopWords.Contains t)) with
+        | [] -> all
+        | meaningful -> meaningful
+
     let tokenSet (s: string) : Set<string> = tokenize s |> Set.ofList
 
     let jaccard (a: Set<string>) (b: Set<string>) : float =

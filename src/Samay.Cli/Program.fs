@@ -5,26 +5,24 @@ open System.IO
 open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
-open Microsoft.Extensions.Hosting
 open Samay.Core
 open Samay.Memory
 open Samay.Agent
 open Samay.Mcp
 
 let private printUsage () =
-    printfn """Samay — modular local-first AI development platform
+    printfn """Samay — local memory of what failed and what was proven to work
 
 Usage:
   samay <command> [options]
 
 Commands:
-  mcp        Run the MCP memory server over stdio (product A: Brain for Claude Code/OpenCode/Cline)
-  ask        Run the agent on a prompt (product B toolkit via CLI)
+  mcp        Run the MCP memory server over stdio (Claude Code, OpenCode, Cline)
+  ask        Run the toolkit agent on a prompt
   memory     Manage project memory: add | search | recent | get | delete
   index      Index a project into the Brain: index [--project <dir>] [--project-id <id>]
-  workflows  Search recorded workflows: workflows search <query>
-  failures   List recorded failures: failures list
-  serve      Start the local HTTP API with auth + audit (product D)
+  workflows  Recorded workflows: search <query> | record (verified only with --evidence)
+  failures   Failed attempts: search <query> | list | record
   doctor     Validate configuration and storage
   init       Write a default config file
   version    Print version
@@ -41,20 +39,14 @@ Ask options:
   --max-steps <n>      Maximum tool-call steps
   --mock               Use the deterministic mock provider (offline smoke test)
 
-Serve options:
-  --bind <addr>        Bind address (default from config: 127.0.0.1)
-  --port <n>           Port (default from config: 5000)
-  --urls <url>         Explicit listen URL (e.g. http://127.0.0.1:5000)
-  --api-key <key>      Add an API key (repeatable)
-  --require-auth       Force API key authentication
-  --allow-write        Allow agent file writes
-  --allow-shell        Allow agent shell commands
+Tool permissions (ask):
+  --allow-write        Allow agent file writes (off by default)
+  --allow-shell        Allow agent shell commands (off by default)
 
 Environment:
   SAMAY_DATA_DIR, SAMAY_DB_PATH, SAMAY_CONFIG, SAMAY_OFFLINE,
   SAMAY_PROVIDER_KIND, SAMAY_BASE_URL, SAMAY_MODEL, SAMAY_API_KEY,
   SAMAY_EMBEDDINGS_URL, SAMAY_EMBEDDINGS_MODEL, SAMAY_EMBEDDINGS_API_KEY,
-  SAMAY_BIND, SAMAY_PORT, SAMAY_REQUIRE_AUTH, SAMAY_API_KEYS, SAMAY_ALLOWED_ROOTS,
   SAMAY_ALLOW_WRITE, SAMAY_ALLOW_SHELL, SAMAY_MAX_STEPS
 """
 
@@ -67,14 +59,14 @@ let private parseArgs (argv: string[]) : ParsedArgs =
     let valueFlags =
         set [
             "--config"; "--data-dir"; "--db"; "--project"; "--project-id"; "--max-steps"
-            "--kind"; "--tags"; "--limit"; "--importance"; "--port"; "--bind"; "--api-key"
-            "--urls"; "--title"; "--description"; "--plan"; "--result"; "--error"; "--attempt"
+            "--kind"; "--tags"; "--limit"; "--importance"; "--evidence"
+            "--title"; "--description"; "--plan"; "--result"; "--error"; "--attempt"
             "--query"; "--content"; "--max-files"
         ]
     let boolFlags =
         set [
             "--mock"; "--json"; "--help"; "-h"; "--version"; "--verified"; "--no-verify"
-            "--allow-write"; "--allow-shell"; "--offline"; "--require-auth"
+            "--allow-write"; "--allow-shell"; "--offline"
         ]
     let flags = System.Collections.Generic.Dictionary<string, ResizeArray<string>>()
     let positionals = ResizeArray<string>()
@@ -114,7 +106,6 @@ let private parseArgs (argv: string[]) : ParsedArgs =
 
 let private hasFlag name (p: ParsedArgs) = Map.containsKey name p.Flags
 let private flagOpt name (p: ParsedArgs) = Map.tryFind name p.Flags |> Option.bind List.tryLast
-let private flagAll name (p: ParsedArgs) = Map.tryFind name p.Flags |> Option.defaultValue []
 let private flagInt name (p: ParsedArgs) =
     flagOpt name p
     |> Option.bind (fun s -> match Int32.TryParse s with | true, n -> Some n | _ -> None)
@@ -184,6 +175,11 @@ let private runAsk (p: ParsedArgs) : Task<int> = task {
     else
         try
             let config = loadConfig p
+            let config =
+                { config with
+                    Tools =
+                        { AllowWrite = config.Tools.AllowWrite || hasFlag "--allow-write" p
+                          AllowShell = config.Tools.AllowShell || hasFlag "--allow-shell" p } }
             let cwd =
                 flagOpt "--project" p
                 |> Option.map (fun d -> Path.GetFullPath d)
@@ -201,8 +197,8 @@ let private runAsk (p: ParsedArgs) : Task<int> = task {
                 MaxSteps = flagInt "--max-steps" p |> Option.defaultValue config.Agent.MaxSteps
                 UseMemory = config.Agent.UseMemory
                 WorkingDirectory = Some cwd
-                AllowWrite = config.Server.AllowWrite || hasFlag "--allow-write" p
-                AllowShell = config.Server.AllowShell || hasFlag "--allow-shell" p
+                AllowWrite = config.Tools.AllowWrite
+                AllowShell = config.Tools.AllowShell
             }
             let onStep (step: AgentStep) =
                 match step with
@@ -335,7 +331,7 @@ let private runWorkflows (p: ParsedArgs) : Task<int> = task {
             let title = flagOpt "--title" p |> Option.defaultValue ""
             let plan = flagOpt "--plan" p |> Option.defaultValue ""
             if String.IsNullOrWhiteSpace title || String.IsNullOrWhiteSpace plan then
-                eprintfn "Usage: samay workflows record --title <t> --description <d> --plan <p> --result <r> [--tags a,b] [--project-id <id>] [--no-verify]"
+                eprintfn "Usage: samay workflows record --title <t> --description <d> --plan <p> --result <r> [--evidence <proof>] [--tags a,b] [--project-id <id>] [--no-verify]"
                 return 2
             else
                 let wf = {
@@ -347,11 +343,12 @@ let private runWorkflows (p: ParsedArgs) : Task<int> = task {
                     Result = flagOpt "--result" p |> Option.defaultValue ""
                     Tags = flagOpt "--tags" p |> Option.map splitTags |> Option.defaultValue []
                     Verified = not (hasFlag "--no-verify" p)
+                    Evidence = flagOpt "--evidence" p |> Option.defaultValue ""
                     CreatedAt = DateTimeOffset.UtcNow
                 }
                 let! saved = learning.RecordWorkflowAsync(wf, CancellationToken.None)
                 if hasFlag "--json" p then printResultJson (box saved)
-                else printfn "Recorded workflow #%d: %s" saved.Id saved.Title
+                else printfn "Recorded workflow #%d (%s): %s" saved.Id (if saved.Verified then "verified" else "unverified") saved.Title
                 return 0
         | _ ->
             eprintfn "Usage: samay workflows <search|record> ..."
@@ -368,6 +365,22 @@ let private runFailures (p: ParsedArgs) : Task<int> = task {
         let store, _embedder = SamayAgent.createStore config
         let learning = store :> ILearningStore
         match sub with
+        | "search" ->
+            let query = String.concat " " p.Positionals.Tail
+            if String.IsNullOrWhiteSpace query then
+                eprintfn "Usage: samay failures search <query> [--project-id <id>] [--limit <n>]"
+                return 2
+            else
+                let! items =
+                    learning.SearchFailuresAsync(
+                        query,
+                        flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)),
+                        flagInt "--limit" p |> Option.defaultValue 5,
+                        CancellationToken.None)
+                if hasFlag "--json" p then printResultJson (box items)
+                elif items.IsEmpty then printfn "No matching failures."
+                else printfn "%s" (Formatting.formatFailures items)
+                return 0
         | "list" | "" ->
             let! items =
                 learning.ListFailuresAsync(
@@ -397,7 +410,7 @@ let private runFailures (p: ParsedArgs) : Task<int> = task {
                 else printfn "Recorded failure #%d: %s" saved.Id saved.Title
                 return 0
         | _ ->
-            eprintfn "Usage: samay failures <list|record> ..."
+            eprintfn "Usage: samay failures <search|list|record> ..."
             return 2
     with ex ->
         eprintfn "Error: %s" ex.Message
@@ -433,33 +446,7 @@ let private runIndex (p: ParsedArgs) : Task<int> = task {
         return 1
 }
 
-// ---------------------------------------------------------------- serve / doctor / init
-
-let private runServe (p: ParsedArgs) : Task<int> = task {
-    try
-        let config = loadConfig p
-        let serverCfg =
-            { config.Server with
-                BindAddress = flagOpt "--bind" p |> Option.defaultValue config.Server.BindAddress
-                Port = flagInt "--port" p |> Option.defaultValue config.Server.Port
-                RequireAuth = config.Server.RequireAuth || hasFlag "--require-auth" p
-                ApiKeys = config.Server.ApiKeys @ flagAll "--api-key" p
-                AllowWrite = config.Server.AllowWrite || hasFlag "--allow-write" p
-                AllowShell = config.Server.AllowShell || hasFlag "--allow-shell" p }
-        let config = { config with Server = serverCfg }
-        let agent = SamayAgent.create config
-        let app = Samay.Api.Server.createApp config agent (flagOpt "--urls" p)
-        do! app.StartAsync()
-        let addresses = app.Urls |> Seq.toList
-        eprintfn "Samay API listening on %s" (String.concat ", " addresses)
-        eprintfn "Auth required: %b | Offline: %b | Provider: %s (%s)" (Samay.Api.Auth.isAuthRequired config) config.Offline config.Provider.Kind config.Provider.Model
-        eprintfn "Tools: %s" (agent.Tools.Names |> String.concat ", ")
-        do! app.WaitForShutdownAsync()
-        return 0
-    with ex ->
-        eprintfn "Error: %s" ex.Message
-        return 1
-}
+// ---------------------------------------------------------------- doctor / init
 
 let private runDoctor (p: ParsedArgs) : Task<int> = task {
     try
@@ -478,8 +465,7 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
         printfn "  offline    : %b" config.Offline
         printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
         printfn "  embeddings : %s" embeddingDesc
-        printfn "  server     : http://%s:%d (authRequired=%b)" config.Server.BindAddress config.Server.Port (Samay.Api.Auth.isAuthRequired config)
-        printfn "  tools      : %s" (Samay.Tools.DefaultTools.forPolicy config.Server.AllowWrite config.Server.AllowShell |> List.map (fun t -> t.Schema.Name) |> String.concat ", ")
+        printfn "  tools      : %s" (Samay.Tools.DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell |> List.map (fun t -> t.Schema.Name) |> String.concat ", ")
         return 0
     with ex ->
         eprintfn "Doctor failed: %s" ex.Message
@@ -518,7 +504,6 @@ let main argv =
                 | "index" -> runIndex p
                 | "workflows" -> runWorkflows p
                 | "failures" -> runFailures p
-                | "serve" -> runServe p
                 | "doctor" -> runDoctor p
                 | "init" -> runInit p
                 | other ->

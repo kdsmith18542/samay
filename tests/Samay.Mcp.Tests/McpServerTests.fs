@@ -58,7 +58,7 @@ let ``initialize, tools/list and tools/call roundtrip over stdio framing`` () =
         listResp.["result"].["tools"].AsArray()
         |> Seq.map (fun t -> t.["name"].GetValue<string>())
         |> Set.ofSeq
-    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failures_list"; "project_context" ] do
+    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failures_list"; "project_context" ] do
         Assert.Contains(expected, toolNames)
 
     let storeResp = findId responses 3
@@ -111,3 +111,30 @@ let ``memory tool validation returns isError without crashing`` () =
     let resp = responses.[0]
     Assert.True(resp.["result"].["isError"].GetValue<bool>())
     Assert.Contains("requires", toolText resp)
+
+[<Fact>]
+let ``recorded failures surface in failure_search and project_context`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Raise busy timeout","description":"Fix locked database","error":"SQLITE_BUSY database is locked","attempt":"PRAGMA busy_timeout=5000"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"failure_search","arguments":{"projectId":"p1","query":"database is locked"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_context","arguments":{"projectId":"p1","query":"fix the locked database"}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"failure_search","arguments":{}}}"""
+        ]
+    Assert.Contains("Raise busy timeout", toolText (findId responses 2))
+    let context = toolText (findId responses 3)
+    Assert.Contains("## Known failed attempts", context)
+    Assert.Contains("Raise busy timeout", context)
+    Assert.True((findId responses 4).["result"].["isError"].GetValue<bool>())
+
+[<Fact>]
+let ``workflow_record reports whether evidence made it verified`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workflow_record","arguments":{"title":"t","description":"d","plan":"p","result":"r"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow_record","arguments":{"title":"t","description":"d","plan":"p","result":"r","evidence":"12 tests pass"}}}"""
+        ]
+    Assert.Contains("(unverified: no evidence given)", toolText (findId responses 1))
+    Assert.Contains("(verified)", toolText (findId responses 2))

@@ -99,3 +99,37 @@ let ``git tool rejects unsupported commands`` () : Task = task {
     Assert.True(result.IsError)
     Assert.Contains("Unsupported git command", result.Output)
 }
+
+[<Fact>]
+let ``symlinks cannot be used to leave the workspace`` () : Task = task {
+    if OperatingSystem.IsWindows() then
+        return ()
+    else
+        let dir = mkTempDir ()
+        let outside = mkTempDir ()
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "needle outside")
+        File.WriteAllText(Path.Combine(dir, "inside.txt"), "needle inside")
+        Directory.CreateSymbolicLink(Path.Combine(dir, "linkdir"), outside) |> ignore
+        File.CreateSymbolicLink(Path.Combine(dir, "linkfile"), Path.Combine(outside, "secret.txt")) |> ignore
+        File.CreateSymbolicLink(Path.Combine(dir, "dangling"), Path.Combine(outside, "new.txt")) |> ignore
+        File.CreateSymbolicLink(Path.Combine(dir, "ok"), "inside.txt") |> ignore
+        File.CreateSymbolicLink(Path.Combine(dir, "loop"), "loop") |> ignore
+        let tools = ToolRegistry(DefaultTools.all ())
+        for path in [ "linkdir/secret.txt"; "linkfile"; "loop" ] do
+            let! result = tools.InvokeAsync("fs_read", Map.ofList [ "path", path ], ctx dir false false)
+            Assert.True(result.IsError, path)
+        for path in [ "dangling"; "linkdir/new.txt" ] do
+            let! result = tools.InvokeAsync("fs_write", Map.ofList [ "path", path; "content", "x" ], ctx dir true false)
+            Assert.True(result.IsError, path)
+        Assert.False(File.Exists(Path.Combine(outside, "new.txt")))
+        let! ok = tools.InvokeAsync("fs_read", Map.ofList [ "path", "ok" ], ctx dir false false)
+        Assert.Equal("needle inside", ok.Output)
+        let! search = tools.InvokeAsync("fs_search", Map.ofList [ "query", "needle" ], ctx dir false false)
+        Assert.Contains("inside.txt", search.Output)
+        Assert.DoesNotContain("outside", search.Output)
+        // A workspace that is itself reached through a link still works.
+        let alias = Path.Combine(mkTempDir (), "ws")
+        Directory.CreateSymbolicLink(alias, dir) |> ignore
+        let! viaAlias = tools.InvokeAsync("fs_read", Map.ofList [ "path", "inside.txt" ], ctx alias false false)
+        Assert.False(viaAlias.IsError)
+}

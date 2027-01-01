@@ -13,9 +13,8 @@ let ``defaults are local-first`` () =
     let cfg = Config.defaults ()
     Assert.Equal("openai-compatible", cfg.Provider.Kind)
     Assert.Equal("http://localhost:8080/v1", cfg.Provider.BaseUrl)
-    Assert.Equal("127.0.0.1", cfg.Server.BindAddress)
-    Assert.Equal(5000, cfg.Server.Port)
-    Assert.False(cfg.Server.AllowShell)
+    Assert.False(cfg.Tools.AllowWrite)
+    Assert.False(cfg.Tools.AllowShell)
     Assert.Equal(8, cfg.Agent.MaxSteps)
     Assert.True(cfg.Embeddings.IsNone)
 
@@ -31,13 +30,13 @@ let ``isLoopbackUrl detects local and remote hosts`` () =
 let ``config file is merged over defaults`` () =
     let path = tempFile ()
     try
-        File.WriteAllText(path, """{ "Agent": { "MaxSteps": 3 }, "Provider": { "Model": "qwen3-coder" }, "Server": { "ApiKeys": ["abc"] } }""")
+        File.WriteAllText(path, """{ "Agent": { "MaxSteps": 3 }, "Provider": { "Model": "qwen3-coder" }, "Tools": { "AllowShell": true } }""")
         let cfg = Config.load (Some path)
         Assert.Equal(3, cfg.Agent.MaxSteps)
         Assert.Equal("qwen3-coder", cfg.Provider.Model)
         Assert.Equal("http://localhost:8080/v1", cfg.Provider.BaseUrl)
-        Assert.Equal(5000, cfg.Server.Port)
-        Assert.Equal<string list>([ "abc" ], cfg.Server.ApiKeys)
+        Assert.False(cfg.Tools.AllowWrite)
+        Assert.True(cfg.Tools.AllowShell)
     finally
         File.Delete path
 
@@ -51,14 +50,14 @@ let ``config save and load roundtrips`` () =
                 Offline = true
                 Provider = { cfg.Provider with Model = "my-model"; MaxTokens = Some 2048 }
                 Agent = { cfg.Agent with MaxSteps = 12 }
-                Server = { cfg.Server with Port = 6000; AllowShell = true } }
+                Tools = { AllowWrite = true; AllowShell = false } }
         Config.save path customized
         let loaded = Config.load (Some path)
         Assert.True(loaded.Offline)
         Assert.Equal("my-model", loaded.Provider.Model)
         Assert.Equal(Some 2048, loaded.Provider.MaxTokens)
         Assert.Equal(12, loaded.Agent.MaxSteps)
-        Assert.Equal(6000, loaded.Server.Port)
-        Assert.True(loaded.Server.AllowShell)
+        Assert.True(loaded.Tools.AllowWrite)
+        Assert.False(loaded.Tools.AllowShell)
     finally
         File.Delete path

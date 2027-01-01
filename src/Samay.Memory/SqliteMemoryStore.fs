@@ -83,6 +83,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             Result TEXT NOT NULL,
                             Tags TEXT NOT NULL,
                             Verified INTEGER NOT NULL,
+                            Evidence TEXT NOT NULL DEFAULT '',
                             CreatedAt TEXT NOT NULL
                         );
                         CREATE TABLE IF NOT EXISTS failures (
@@ -109,8 +110,15 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                         );
                         """
                     cmd.ExecuteNonQuery() |> ignore
+                    // v1 databases have no Evidence column.
+                    use check = conn.CreateCommand()
+                    check.CommandText <- "SELECT COUNT(*) FROM pragma_table_info('workflows') WHERE name = 'Evidence'"
+                    if Convert.ToInt64(check.ExecuteScalar()) = 0L then
+                        use alter = conn.CreateCommand()
+                        alter.CommandText <- "ALTER TABLE workflows ADD COLUMN Evidence TEXT NOT NULL DEFAULT ''"
+                        alter.ExecuteNonQuery() |> ignore
                     use cmd2 = conn.CreateCommand()
-                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '1')"
+                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '2')"
                     cmd2.ExecuteNonQuery() |> ignore
                     initialized <- true)
 
@@ -127,6 +135,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
         }
 
     let readWorkflow (reader: SqliteDataReader) : WorkflowRecord =
+        let evidence = reader.GetString 9
         {
             Id = reader.GetInt64 0
             ProjectId = reader.GetString 1
@@ -135,7 +144,9 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             Plan = reader.GetString 4
             Result = reader.GetString 5
             Tags = decodeTags (reader.GetString 6)
-            Verified = reader.GetInt64 7 <> 0L
+            // Rows written before evidence was required are not treated as verified.
+            Verified = reader.GetInt64 7 <> 0L && not (String.IsNullOrWhiteSpace evidence)
+            Evidence = evidence
             CreatedAt = parseDate (reader.GetString 8)
         }
 
@@ -220,7 +231,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
         member this.SearchAsync(query, ct) = task {
             ensureInitialized ()
             let limit = if query.Limit > 0 then query.Limit else 10
-            let queryTokens = Text.tokenize query.Query
+            let queryTokens = Text.queryTokens query.Query
             let! qvec = this.EmbedOneAsync(query.Query, ct)
             let rows = ResizeArray<MemoryRecord * float32 array>()
             use conn = openConn ()
@@ -302,12 +313,14 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             ensureInitialized ()
             let stored = {
                 workflow with
+                    Evidence = if isNull workflow.Evidence then "" else workflow.Evidence.Trim()
+                    Verified = workflow.Verified && not (String.IsNullOrWhiteSpace workflow.Evidence)
                     CreatedAt = if workflow.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else workflow.CreatedAt
             }
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             cmd.CommandText <-
-                "INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt) VALUES ($project, $title, $description, $plan, $result, $tags, $verified, $created); SELECT last_insert_rowid();"
+                "INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, Evidence, CreatedAt) VALUES ($project, $title, $description, $plan, $result, $tags, $verified, $evidence, $created); SELECT last_insert_rowid();"
             cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
             cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
             cmd.Parameters.AddWithValue("$description", stored.Description) |> ignore
@@ -315,6 +328,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             cmd.Parameters.AddWithValue("$result", stored.Result) |> ignore
             cmd.Parameters.AddWithValue("$tags", encodeTags stored.Tags) |> ignore
             cmd.Parameters.AddWithValue("$verified", if stored.Verified then 1 else 0) |> ignore
+            cmd.Parameters.AddWithValue("$evidence", stored.Evidence) |> ignore
             cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
             let! newId = cmd.ExecuteScalarAsync(ct)
             return { stored with Id = Convert.ToInt64 newId }
@@ -323,12 +337,12 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
         member _.SearchWorkflowsAsync(query, projectId, limit, ct) = task {
             ensureInitialized ()
             let limit = if limit > 0 then limit else 10
-            let queryTokens = Text.tokenize query
+            let queryTokens = Text.queryTokens query
             let querySet = Set.ofList queryTokens
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
-            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt FROM workflows" + filter + " ORDER BY Id DESC"
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt, Evidence FROM workflows" + filter + " ORDER BY Id DESC"
             match projectId with
             | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
             | None -> ()
@@ -372,6 +386,34 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
             let! newId = cmd.ExecuteScalarAsync(ct)
             return { stored with Id = Convert.ToInt64 newId }
+        }
+
+        member _.SearchFailuresAsync(query, projectId, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 10
+            let queryTokens = Text.queryTokens query
+            let querySet = Set.ofList queryTokens
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt FROM failures" + filter + " ORDER BY Id DESC"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let rows = ResizeArray<FailureRecord>()
+            while reader.Read() do
+                rows.Add(readFailure reader)
+            return
+                rows
+                |> Seq.map (fun f ->
+                    let doc = String.concat " " [ f.Title; f.Description; f.Error; f.Attempt ]
+                    f, 0.5 * Text.jaccard querySet (Text.tokenSet doc) + 0.5 * Text.coverage queryTokens doc)
+                |> Seq.filter (fun (_, score) -> score > 0.0)
+                |> Seq.sortByDescending snd
+                |> Seq.truncate limit
+                |> Seq.map fst
+                |> List.ofSeq
         }
 
         member _.ListFailuresAsync(projectId, limit, ct) = task {

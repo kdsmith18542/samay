@@ -1,10 +1,13 @@
-# Legacy snapshot (pre-modular Samay)
+# Legacy code
 
 This directory preserves the original monolithic codebase for reference while the
 modular platform in `src/` is built out. Nothing here is part of `Samay.sln` and
 nothing here is built, tested or shipped.
 
-Contents:
+`product-d/` holds the HTTP API, its tests and the VS Code extension, retired on 25 December 2026 when Samay
+was narrowed to the memory server. They worked at commit `f55143e`; the core has changed since.
+
+The rest is the original monolith:
 
 - `Samay.Brain/` — original F# monolith (types, SQLite database, ChromaDB vector index,
   LLM provider, commands, security, learning, task engine, MCP client, etc.).
@@ -27,8 +30,8 @@ Useful migration reference points:
 | `Samay.Brain/Database.fs`, `MemoryRetrieval.fs`, `AdvancedLearning.fs` | `src/Samay.Memory/SqliteMemoryStore.fs` |
 | `Samay.Brain/LLMProvider.fs`, `VectorIndex.fs` (embedding parts) | `src/Samay.Providers/` |
 | `Samay.Brain/Security.fs`, `Tools/FileSystem.fs`, `Exec.fs`, `GitIntegration.fs` | `src/Samay.Tools/` |
-| `Samay.Brain/McpClient.fs` | future MCP client in `Samay.Mcp` |
-| `Samay.Brain/Commands.fs`, `*Learning*.fs`, `RuleEngine.fs`, `ProjectIndexing.fs` | still to be ported selectively |
+| `Samay.Brain/McpClient.fs` | not planned |
+| `Samay.Brain/Commands.fs`, `*Learning*.fs`, `RuleEngine.fs`, `ProjectIndexing.fs` | indexing ported to `Samay.Agent`; the rest is not planned |
 
 A previously committed embedding API key was scrubbed from this tree. It still
 exists in git history: rotate it and consider history rewriting before making the

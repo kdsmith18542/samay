@@ -95,11 +95,12 @@ module ProjectIndexer =
         let acc = ResizeArray<string>()
         let rec walk (dir: string) =
             try
+                // Links are skipped: they can leave the workspace or loop.
                 for f in Directory.EnumerateFiles dir do
-                    acc.Add f
+                    if isNull (FileInfo(f).LinkTarget) then acc.Add f
                 for d in Directory.EnumerateDirectories dir do
                     let name = Path.GetFileName d
-                    if not (skippedDirs.Contains name) then walk d
+                    if not (skippedDirs.Contains name) && isNull (DirectoryInfo(d).LinkTarget) then walk d
             with _ -> ()
         walk root
         List.ofSeq acc

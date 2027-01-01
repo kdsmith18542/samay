@@ -11,7 +11,7 @@ type McpTool = {
     Handler: Map<string, string> -> CancellationToken -> Task<ToolResult>
 }
 
-/// Memory and workflow tools exposed over MCP (product A).
+/// Memory and workflow tools exposed over MCP.
 module McpTools =
 
     let private p (name: string) (typ: string) (desc: string) (required: bool) : ToolParameter =
@@ -157,7 +157,7 @@ module McpTools =
             {
                 Schema = {
                     Name = "workflow_record"
-                    Description = "Record a task workflow (plan + outcome) so future similar tasks can reuse it. Mark verified=true when the solution worked."
+                    Description = "Record a task workflow (plan + outcome) so future similar tasks can reuse it. A workflow only counts as verified when you supply evidence that it worked."
                     Parameters = [
                         p "title" "string" "Task title" true
                         p "description" "string" "Task description" true
@@ -165,7 +165,8 @@ module McpTools =
                         p "result" "string" "Outcome / final solution" true
                         p "projectId" "string" "Project identifier (default 'default')" false
                         p "tags" "string" "Comma-separated tags" false
-                        p "verified" "boolean" "Whether the workflow succeeded (default true)" false
+                        p "evidence" "string" "What proved it worked: passing test run, commit hash, or command output. Leave out if unproven." false
+                        p "verified" "boolean" "Set false if it did not work (default true when evidence is given)" false
                     ]
                 }
                 Handler = fun args ct -> task {
@@ -185,10 +186,15 @@ module McpTools =
                             Result = result
                             Tags = match Map.tryFind "tags" args with Some t -> splitTags t | None -> []
                             Verified = verified
+                            Evidence = Map.tryFind "evidence" args |> Option.defaultValue ""
                             CreatedAt = DateTimeOffset.UtcNow
                         }
                         let! saved = learning.RecordWorkflowAsync(wf, ct)
-                        return ok (sprintf "Recorded workflow #%d: %s" saved.Id saved.Title)
+                        let status =
+                            if saved.Verified then "verified"
+                            elif verified then "unverified: no evidence given"
+                            else "unverified"
+                        return ok (sprintf "Recorded workflow #%d (%s): %s" saved.Id status saved.Title)
                     | _ -> return fail "workflow_record requires 'title', 'description', 'plan' and 'result'"
                 }
             }
@@ -242,6 +248,25 @@ module McpTools =
             }
             {
                 Schema = {
+                    Name = "failure_search"
+                    Description = "Search recorded failed attempts by error message, approach or task. Use before trying a fix, so you do not repeat one that already failed."
+                    Parameters = [
+                        p "query" "string" "Error text, approach or task description" true
+                        p "projectId" "string" "Restrict to a project" false
+                        p "limit" "integer" "Max results (default 5, max 20)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "query" args with
+                    | Some query when not (String.IsNullOrWhiteSpace query) ->
+                        let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                        let! items = learning.SearchFailuresAsync(query, projectId, limitOf "limit" 5 20 args, ct)
+                        return ok (if items.IsEmpty then "No matching failures." else Formatting.formatFailures items)
+                    | _ -> return fail "failure_search requires 'query'"
+                }
+            }
+            {
+                Schema = {
                     Name = "failures_list"
                     Description = "List recently recorded failed attempts."
                     Parameters = [
@@ -258,7 +283,7 @@ module McpTools =
             {
                 Schema = {
                     Name = "project_context"
-                    Description = "Get a combined context bundle for a project: relevant memories plus related workflows for a query. Use before starting work on a task."
+                    Description = "Get a combined context bundle for a project: failed attempts to avoid, relevant memories and related workflows for a query. Use before starting work on a task."
                     Parameters = [
                         p "projectId" "string" "Project identifier" true
                         p "query" "string" "Task or question" true
@@ -271,7 +296,8 @@ module McpTools =
                         let limit = limitOf "limit" 5 20 args
                         let! hits = memory.SearchAsync({ Query = query; ProjectId = Some projectId; Kind = None; Limit = limit }, ct)
                         let! workflows = learning.SearchWorkflowsAsync(query, Some projectId, limit, ct)
-                        return ok (Formatting.formatContext hits workflows)
+                        let! failures = learning.SearchFailuresAsync(query, Some projectId, limit, ct)
+                        return ok (Formatting.formatContext hits workflows failures)
                     | _ -> return fail "project_context requires 'projectId' and 'query'"
                 }
             }

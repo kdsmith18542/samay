@@ -1,5 +1,5 @@
 # GitLab CI/CD for the modular Samay platform.
-# Builds, tests, packs NuGet packages and type-checks the VS Code extension.
+# Builds, tests and packs the memory server and its libraries.
 stages:
   - build
   - test
@@ -54,12 +54,3 @@ nuget-pack:
     paths:
       - artifacts/packages/*.nupkg
     expire_in: 1 month
-
-vscode-extension:
-  stage: build
-  image: node:22-alpine
-  script:
-    - cd samay-vscode-extension
-    - npm ci --no-audit --no-fund
-    - npx tsc -p ./ --noEmit
-  allow_failure: true

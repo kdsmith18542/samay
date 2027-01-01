@@ -84,7 +84,7 @@ module MemoryTools =
         interface ITool with
             member _.Schema = {
                 Name = "workflow_search"
-                Description = "Search previously verified workflows for similar tasks in this project."
+                Description = "Search previously recorded workflows for similar tasks in this project."
                 Parameters = [
                     { Name = "query"; Type = "string"; Description = "Task or problem description"; Required = true }
                     { Name = "limit"; Type = "integer"; Description = "Max results (default 3)"; Required = false }
@@ -103,10 +103,34 @@ module MemoryTools =
                     return { Output = "workflow_search requires 'query'"; IsError = true }
             }
 
+    type private SearchFailuresTool(learning: ILearningStore) =
+        interface ITool with
+            member _.Schema = {
+                Name = "failure_search"
+                Description = "Search failed attempts in this project. Use before trying a fix, so you do not repeat one that already failed."
+                Parameters = [
+                    { Name = "query"; Type = "string"; Description = "Error text, approach or task description"; Required = true }
+                    { Name = "limit"; Type = "integer"; Description = "Max results (default 3)"; Required = false }
+                ]
+            }
+            member _.ExecuteAsync(args, ctx) = task {
+                match Map.tryFind "query" args with
+                | Some query when not (System.String.IsNullOrWhiteSpace query) ->
+                    let limit =
+                        match Map.tryFind "limit" args with
+                        | Some s -> match tryInt s with | Some n when n > 0 -> min n 20 | _ -> 3
+                        | None -> 3
+                    let! failures = learning.SearchFailuresAsync(query, Some ctx.ProjectId, limit, ctx.CancellationToken)
+                    return { Output = (if failures.IsEmpty then "No matching failures." else Formatting.formatFailures failures); IsError = false }
+                | _ ->
+                    return { Output = "failure_search requires 'query'"; IsError = true }
+            }
+
     /// Tools bound to the agent's memory and learning stores.
     let create (memory: IMemoryStore) (learning: ILearningStore) : ITool list =
         [
             StoreMemoryTool(memory) :> ITool
             SearchMemoryTool(memory) :> ITool
             SearchWorkflowsTool(learning) :> ITool
+            SearchFailuresTool(learning) :> ITool
         ]

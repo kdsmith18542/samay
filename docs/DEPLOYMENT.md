@@ -1,4 +1,4 @@
-# Air-gapped and local-first deployment
+# Offline installation
 
 Everything in Samay runs without Docker and without internet access once installed. This guide covers
 building release artifacts on a connected machine and moving them into an isolated environment.
@@ -40,105 +40,27 @@ JSON tool protocol (`{"tool":"fs_read","arguments":{"path":"..."}}`), so models 
 calling still work. Leave `SAMAY_EMBEDDINGS_URL` unset to use the built-in offline hash embedder, or
 point it at a local `/v1` embeddings endpoint.
 
-## 3. Configuration for an isolated install
+Model servers are only needed for `samay ask` and for neural embeddings. The MCP server works without one.
 
-Example `/etc/samay/config.json` (or `~/.samay/config.json`):
+## 3. Configuration
+
+Example `~/.samay/config.json`:
 
 ```json
 {
-  "dataDir": "/var/lib/samay",
-  "dbPath": "/var/lib/samay/samay.db",
   "offline": true,
   "provider": {
     "kind": "openai-compatible",
     "baseUrl": "http://127.0.0.1:8080/v1",
-    "model": "local-coder",
-    "apiKey": null,
-    "temperature": 0.2,
-    "maxTokens": 2048
+    "model": "local-coder"
   },
-  "agent": { "maxSteps": 8, "maxContextChars": 12000, "useMemory": true },
-  "server": {
-    "bindAddress": "127.0.0.1",
-    "port": 5000,
-    "requireAuth": true,
-    "apiKeys": ["<long-random-key>"],
-    "allowedRoots": ["/srv/projects"],
-    "allowWrite": true,
-    "allowShell": false
-  }
+  "tools": { "allowWrite": false, "allowShell": false }
 }
 ```
 
-`offline: true` rejects non-loopback provider/embedding URLs at startup. Any configured API key turns
-authentication on; a non-loopback bind without keys refuses to start.
+`offline: true` rejects provider and embedding URLs that are not on this machine.
 
-## 4. systemd units
+## 4. Connect an MCP client
 
-`/etc/systemd/system/samay-api.service`:
-
-```ini
-[Unit]
-Description=Samay local-first API
-After=network.target
-
-[Service]
-ExecStart=/opt/samay/samay serve --config /etc/samay/config.json
-Restart=on-failure
-User=samay
-Group=samay
-# Hardening
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ReadWritePaths=/var/lib/samay
-
-[Install]
-WantedBy=multi-user.target
-```
-
-`/etc/systemd/system/samay-llm.service` (example for llama.cpp):
-
-```ini
-[Unit]
-Description=Local LLM server (llama.cpp)
-After=network.target
-
-[Service]
-ExecStart=/opt/llama/llama-server -m /var/lib/samay/models/local-coder.gguf --host 127.0.0.1 --port 8080 --ctx-size 32768
-Restart=on-failure
-User=samay
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
-MCP use does not need the API or a model server: configure the MCP client to run
-`/opt/samay/samay mcp --db /var/lib/samay/samay.db`.
-
-## 5. VS Code extension (optional client)
-
-The extension runs on developer workstations and talks to `samay serve`:
-
-```json
-{
-  "samay.backendUrl": "http://samay.internal:5000",
-  "samay.apiKey": "<long-random-key>",
-  "samay.enableRealTimeMonitoring": true,
-  "samay.autoScanOnSave": true
-}
-```
-
-Build the extension with `npm ci && npm run compile` and install the resulting `.vsix` offline if needed.
-
-## 6. Security checklist
-
-- [ ] Long random API keys set (`openssl rand -hex 32`); rotation is just editing the config and restarting.
-- [ ] Bind to `127.0.0.1` unless TLS termination in front (reverse proxy) is in place; non-loopback requires auth.
-- [ ] `allowedRoots` limited to the directories the agent may touch.
-- [ ] `allowShell=false` unless the deployment explicitly needs command execution.
-- [ ] `offline=true` for air-gapped installs.
-- [ ] Audit log reviewed (`GET /api/audit`) and `/var/lib/samay` backed up.
-- [ ] No telemetry leaves the machine; no external URLs are configured.
+Configure the client to run `/opt/samay/samay mcp --db /home/you/.samay/samay.db`, then check the setup with
+`samay doctor`. Back up the `.db` file to keep your history.

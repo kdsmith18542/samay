@@ -31,7 +31,7 @@ config.json
 
 # Node / VS Code extension
 node_modules/
-samay-vscode-extension/out/
+legacy/product-d/samay-vscode-extension/out/
 *.vsix
 
 # IDE / OS

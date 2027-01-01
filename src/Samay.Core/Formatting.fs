@@ -24,9 +24,10 @@ module Formatting =
         else hits |> List.map formatMemoryHit |> String.concat "\n\n"
 
     let formatWorkflow (w: WorkflowRecord) =
-        sprintf "[workflow #%d] %s (project=%s, verified=%b, created=%s)\nDescription: %s\nPlan: %s\nResult: %s"
+        let evidence = if String.IsNullOrWhiteSpace w.Evidence then "" else "\nEvidence: " + truncate 500 w.Evidence
+        sprintf "[workflow #%d] %s (project=%s, verified=%b, created=%s)\nDescription: %s\nPlan: %s\nResult: %s%s"
             w.Id w.Title w.ProjectId w.Verified (w.CreatedAt.ToString("yyyy-MM-dd"))
-            (truncate 500 w.Description) (truncate 1500 w.Plan) (truncate 1500 w.Result)
+            (truncate 500 w.Description) (truncate 1500 w.Plan) (truncate 1500 w.Result) evidence
 
     let formatWorkflows (items: WorkflowRecord list) =
         if items.IsEmpty then "No matching workflows."
@@ -41,8 +42,11 @@ module Formatting =
         if items.IsEmpty then "No recorded failures."
         else items |> List.map formatFailure |> String.concat "\n\n"
 
-    let formatContext (hits: MemoryHit list) (workflows: WorkflowRecord list) =
+    let formatContext (hits: MemoryHit list) (workflows: WorkflowRecord list) (failures: FailureRecord list) =
         let sb = StringBuilder()
+        sb.AppendLine("## Known failed attempts") |> ignore
+        sb.AppendLine(if failures.IsEmpty then "No matching failures." else formatFailures failures) |> ignore
+        sb.AppendLine() |> ignore
         sb.AppendLine("## Project memory") |> ignore
         sb.AppendLine(formatMemoryHits hits) |> ignore
         sb.AppendLine() |> ignore
