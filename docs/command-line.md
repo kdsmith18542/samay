@@ -68,7 +68,7 @@ Later sources win: the defaults, then the settings file (`--config`, `$SAMAY_CON
 | `SAMAY_BASE_URL` | model server | `http://localhost:8080/v1` |
 | `SAMAY_MODEL` | model name | `local-model` |
 | `SAMAY_API_KEY` | model server's API key | none |
-| `SAMAY_EMBEDDINGS_URL` | embeddings server, such as `http://localhost:8080/v1` | none; the built-in embedder is used |
+| `SAMAY_EMBEDDINGS_URL` | embeddings server, such as `http://localhost:8080/v1` | none; the built-in local neural embedder is used |
 | `SAMAY_EMBEDDINGS_MODEL` | embeddings model | `text-embedding-3-small` |
 | `SAMAY_EMBEDDINGS_API_KEY` | embeddings server's API key | none |
 | `SAMAY_EMBEDDINGS_DIMENSIONS` | vector length | `384` |

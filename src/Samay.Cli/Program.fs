@@ -582,8 +582,12 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
         let! recent = memory.RecentAsync(None, 1, CancellationToken.None)
         let embeddingDesc =
             match config.Embeddings with
+            | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("local", StringComparison.OrdinalIgnoreCase) ->
+                sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
+            | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("hash", StringComparison.OrdinalIgnoreCase) ->
+                sprintf "built-in hash embedder (%d dims, offline)" embedder.Dimensions
             | Some e -> sprintf "http %s (%s)" e.BaseUrl e.Model
-            | None -> sprintf "built-in hash embedder (%d dims, offline)" embedder.Dimensions
+            | None -> sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
         printfn "Samay doctor"
         printfn "  data dir   : %s" config.DataDir
         printfn "  database   : %s (ok, reachable)" config.DbPath

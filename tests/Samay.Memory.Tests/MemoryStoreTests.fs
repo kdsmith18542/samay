@@ -12,11 +12,14 @@ let private mkDbPath () =
     let dir = Path.Combine(Path.GetTempPath(), "samay-mem-" + Guid.NewGuid().ToString("N"))
     Path.Combine(dir, "samay.db")
 
-let private mkStore () =
+let private mkStoreWith (embedder: IEmbeddingClient) =
     let db = mkDbPath ()
-    let store = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient)
+    let store = SqliteMemoryStore(db, embedder)
     (store :> IMemoryStore).InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
     store, db
+
+let private mkStore () =
+    mkStoreWith (HashEmbedder() :> IEmbeddingClient)
 
 let private memory project kind title content =
     {
@@ -250,6 +253,58 @@ let ``secrets are redacted before memories, workflows, failures and audit events
     do! audit.WriteAsync(evt, CancellationToken.None)
     let! events = audit.ListAsync(1, CancellationToken.None)
     Assert.DoesNotContain("abcdef1234567890", events.Head.Detail)
+}
+
+[<Fact>]
+let ``local neural embedder finds reworded failures and workflows`` () : Task = task {
+    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let learning = store :> ILearningStore
+    let! _ = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked when writers overlap" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Upgrade React" "Fix hydration in the header" "Text content mismatch" "npm install react@latest", CancellationToken.None)
+    let! failures = learning.SearchFailuresAsync("why can't sqlite write concurrently", Some "p1", 5, CancellationToken.None)
+    Assert.NotEmpty failures
+    Assert.Equal("Raise SQLite busy timeout", failures.Head.Title)
+
+    let! firstWorkflow =
+        learning.RecordWorkflowAsync(
+            { workflow "tests pass" with
+                Title = "Enable WAL mode"
+                Description = "Make SQLite concurrent writes work"
+                Plan = "Set journal_mode=WAL and busy_timeout"
+                Result = "Readers and writers no longer block each other"
+                Tags = [ "sqlite" ]
+                Evidence = "12 tests pass" },
+            CancellationToken.None)
+    let! _ =
+        learning.RecordWorkflowAsync(
+            { workflow "tests pass" with
+                Title = "Add dark mode toggle"
+                Description = "Theme switching in the settings UI"
+                Plan = "Add CSS variables and persist the preference"
+                Result = "Toggle shipped"
+                Tags = [ "ui" ]
+                Evidence = "manual check" },
+            CancellationToken.None)
+    let! workflows = learning.SearchWorkflowsAsync("sqlite database writer lock", Some "p1", 5, CancellationToken.None)
+    Assert.NotEmpty workflows
+    Assert.Equal(firstWorkflow.Id, workflows.Head.Id)
+}
+
+[<Fact>]
+let ``failures stored before embeddings existed are still searched by meaning`` () : Task = task {
+    let store, db = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let learning = store :> ILearningStore
+    let! stored = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked when writers overlap" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- "UPDATE failures SET Embedding = NULL WHERE Id = $id"
+        cmd.Parameters.AddWithValue("$id", stored.Id) |> ignore
+        cmd.ExecuteNonQuery() |> ignore
+    let! hits = learning.SearchFailuresAsync("why can't sqlite write concurrently", Some "p1", 5, CancellationToken.None)
+    Assert.NotEmpty hits
+    Assert.Equal(stored.Id, hits.Head.Id)
 }
 
 [<Fact>]

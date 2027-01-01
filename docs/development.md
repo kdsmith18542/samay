@@ -5,7 +5,7 @@
 | Path | Contents |
 | --- | --- |
 | `src/Samay.Core` | domain model, ports, settings, task engine and agent loop |
-| `src/Samay.Memory` | SQLite store, search and the built-in embedder |
+| `src/Samay.Memory` | SQLite store, search and the bundled local neural embedder |
 | `src/Samay.Providers` | model and embeddings clients |
 | `src/Samay.Tools` | file, git and shell tools, and the code scan |
 | `src/Samay.Agent` | puts the parts together; memory tools and the folder indexer |

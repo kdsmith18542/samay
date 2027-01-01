@@ -13,7 +13,7 @@ Samay is an MCP server for Claude Code, OpenCode, Cline and other MCP clients. A
 - **Secrets redacted.** Common keys, tokens and credential assignments are removed before anything is stored.
 - **Proven workflows.** A workflow counts as verified only when it comes with evidence, such as a test run or a commit. A failure can be linked to the workflow that solved it, and searches show that solution.
 - **Project notes and documents.** Store decisions, and index a folder of code and Markdown to search its full text.
-- **Local and offline.** No model server, GPU, account or network connection is needed.
+- **Local and offline.** The built-in embedder is a small local neural model. No model server, GPU, account or network connection is needed.
 - **.NET libraries.** The memory store, model clients, file tools and agent loop can be used on their own.
 
 Samay is a command-line tool, `samay`, and a set of F# libraries, both for .NET 10 and .NET 11. It is in development: nothing is published on NuGet yet, and options and the API may change. The [changelog](CHANGELOG.md) lists what it has.
@@ -98,7 +98,7 @@ The agent needs a model server with an OpenAI-compatible API, such as llama.cpp,
 
 ## Limitations
 
-- The built-in search mostly matches exact words. For search by meaning, set `SAMAY_EMBEDDINGS_URL` to an embeddings server.
+- The built-in local embedder is a small static neural model. For larger or domain-specific embeddings, set `SAMAY_EMBEDDINGS_URL` to an embeddings server.
 - Failed commands are recorded automatically only through the Claude Code hook: other clients still have to call the tool.
 - Secret redaction covers common token shapes and credential assignments and is best-effort.
 - Shell commands aren't sandboxed once `--allow-shell` is given. Shell commands and file writes are off by default.
@@ -120,4 +120,4 @@ Please report vulnerabilities privately. The [security policy](SECURITY.md) expl
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+MIT License. See [LICENSE](LICENSE). The bundled embedding model is covered by [third-party notices](THIRD-PARTY-NOTICES.md).

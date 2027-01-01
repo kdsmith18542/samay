@@ -10,6 +10,8 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 - The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
 - `samay hook claude` records failed Claude Code shell commands automatically, and `samay hook install claude` adds it to Claude Code's settings.
 - `samay index` stores the full text of code, Markdown, HTML, SQL and shell files. Indexing again removes deleted files, and saves all changes together.
+- The built-in embedder is now a local neural model: 64-dimension static token embeddings from `potion-base-2M` (Model2Vec), stored in `Samay.Memory` and run offline on the CPU. The hash embedder stays available as a baseline.
+- Failure and workflow search now combine the local embeddings with shared-word matching, so reworded error queries find earlier failed attempts.
 - A recall benchmark for reworded questions runs in CI to compare embedders.
 - Seven packages for .NET 10 and .NET 11: `Samay.Core`, `Samay.Memory`, `Samay.Providers`, `Samay.Tools`, `Samay.Agent`, `Samay.Mcp` and `Samay.Cli`.
 

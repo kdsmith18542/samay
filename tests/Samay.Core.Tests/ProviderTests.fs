@@ -105,9 +105,11 @@ let ``offline mode rejects non-local providers`` () =
     Assert.Equal("mock", mock.Model)
 
 [<Fact>]
-let ``embedder defaults to the offline hash embedder`` () =
+let ``embedder defaults to the offline local neural embedder`` () =
     let cfg = Config.defaults ()
     let embedder = SamayAgent.createEmbedder cfg
-    Assert.Equal(256, embedder.Dimensions)
+    Assert.Equal(64, embedder.Dimensions)
+    let hashConfig : EmbeddingConfig = { Kind = "hash"; BaseUrl = ""; Model = ""; ApiKey = None; Dimensions = 256 }
+    Assert.Equal(256, (SamayAgent.createEmbedder { cfg with Embeddings = Some hashConfig }).Dimensions)
     let remote : EmbeddingConfig = { Kind = "http"; BaseUrl = "https://api.openai.com/v1"; Model = "text-embedding-3-small"; ApiKey = Some "k"; Dimensions = 1536 }
     Assert.Throws<InvalidOperationException>(fun () -> SamayAgent.createEmbedder { cfg with Offline = true; Embeddings = Some remote } |> ignore) |> ignore

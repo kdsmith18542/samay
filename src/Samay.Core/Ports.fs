@@ -21,7 +21,7 @@ type ILLMClient =
     abstract member Model: string
     abstract member CompleteAsync: request: CompletionRequest * ct: CancellationToken -> Task<CompletionResponse>
 
-/// Port for embedding providers (HTTP embedding server or offline hash embedder).
+/// Port for embedding providers (HTTP embedding server, bundled local neural embedder or hash baseline).
 type IEmbeddingClient =
     abstract member Dimensions: int
     abstract member EmbedAsync: texts: string list * ct: CancellationToken -> Task<float32 array list>

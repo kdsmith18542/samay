@@ -5,7 +5,7 @@ Every library depends only on `Samay.Core`, which knows nothing about SQLite or 
 | Library | What it does |
 | --- | --- |
 | `Samay.Core` | the data types, the interfaces the other libraries implement (`Ports.fs`), settings, and the agent loop |
-| `Samay.Memory` | stores everything in one SQLite file, and searches it |
+| `Samay.Memory` | stores everything in one SQLite file, searches it, and has the bundled offline neural embedder |
 | `Samay.Providers` | clients for OpenAI-compatible servers, Anthropic and embeddings, and a mock for tests |
 | `Samay.Tools` | file, read-only git and shell tools, and a code scan |
 | `Samay.Agent` | builds an agent from the settings; memory tools, capture hooks and the folder indexer |
@@ -18,9 +18,9 @@ The tables are `memories`, `workflows`, `failures` and `audit_events`. Older dat
 ## Search
 
 - **Notes and documents** are scored by vector similarity and by how many of the query's words they contain.
-- **Failures and workflows** are scored by shared words.
-- The built-in embedder hashes words into a vector. It works offline but mostly matches exact words. An embeddings server replaces it.
-- `Samay.Memory.RecallBenchmark` measures recall on reworded questions; the tests run it in CI for the built-in embedder.
+- **Failures and workflows** are scored by shared words and by vector similarity, just like notes and documents.
+- The built-in embedder is a small local neural model: static 64-dimension token embeddings distilled from `bge-base-en-v1.5` with Model2Vec. It runs on the CPU with no server or native library. An embeddings server replaces it, and the hash embedder remains available as a lexical baseline.
+- `Samay.Memory.RecallBenchmark` measures recall on reworded questions; the tests run it in CI for both the local neural and hash embedders.
 
 ## Indexing
 

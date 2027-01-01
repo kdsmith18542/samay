@@ -20,16 +20,16 @@ let private documents = [
 ]
 
 let private cases = [
-    { Query = "database locked while writing"; Expected = "sqlite-wal" }
-    { Query = "undo a merge that broke production"; Expected = "git-revert" }
-    { Query = "make container builds faster"; Expected = "docker-cache" }
-    { Query = "renew tls certificate"; Expected = "https-cert" }
-    { Query = "why does my react form not update"; Expected = "react-state" }
-    { Query = "tests share state between cases"; Expected = "pytest-fixture" }
-    { Query = "windows paths use backslashes"; Expected = "windows-slash" }
-    { Query = "json rpc messages newline separated"; Expected = "json-lines" }
-    { Query = "query filtering is slow on project id"; Expected = "sqlite-index" }
-    { Query = "redact secrets from captured commands"; Expected = "secret-redact" }
+    { Query = "why can't sqlite write concurrently"; Expected = "sqlite-wal" }
+    { Query = "how do I undo a deployment"; Expected = "git-revert" }
+    { Query = "make docker image build quicker"; Expected = "docker-cache" }
+    { Query = "automatic https certificate renewal"; Expected = "https-cert" }
+    { Query = "react component re-render state hook"; Expected = "react-state" }
+    { Query = "isolate test data between test runs"; Expected = "pytest-fixture" }
+    { Query = "windows file path separator problem"; Expected = "windows-slash" }
+    { Query = "stdio protocol line delimited json"; Expected = "json-lines" }
+    { Query = "speed up database lookup by project"; Expected = "sqlite-index" }
+    { Query = "hide passwords in logs"; Expected = "secret-redact" }
 ]
 
 [<Fact>]
@@ -39,6 +39,17 @@ let ``recall benchmark keeps the hash embedder baseline`` () : Task = task {
     Assert.Equal(10, metrics.Cases)
     Assert.True(metrics.RecallAt3 >= 0.8, sprintf "Recall@3 was %.2f" metrics.RecallAt3)
     Assert.True(metrics.MeanReciprocalRank >= 0.6, sprintf "MRR was %.2f" metrics.MeanReciprocalRank)
+}
+
+[<Fact>]
+let ``local neural embedder beats the hash embedder on reworded questions`` () : Task = task {
+    let local = LocalEmbeddingClient() :> IEmbeddingClient
+    let hash = HashEmbedder() :> IEmbeddingClient
+    let! localMetrics = RecallBenchmark.evaluateAsync local documents cases CancellationToken.None
+    let! hashMetrics = RecallBenchmark.evaluateAsync hash documents cases CancellationToken.None
+    Assert.True(localMetrics.RecallAt3 >= 0.9, sprintf "local Recall@3 was %.2f" localMetrics.RecallAt3)
+    Assert.True(localMetrics.MeanReciprocalRank >= 0.85, sprintf "local MRR was %.2f" localMetrics.MeanReciprocalRank)
+    Assert.True(localMetrics.MeanReciprocalRank > hashMetrics.MeanReciprocalRank)
 }
 
 [<Fact>]
