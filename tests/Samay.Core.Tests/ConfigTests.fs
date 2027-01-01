@@ -117,3 +117,45 @@ let ``a new config file never replaces an existing one`` () =
         File.WriteAllText(path, existing)
         Assert.False(Config.trySaveNew path (Config.defaults ()))
         Assert.Equal(existing, File.ReadAllText path)
+
+[<Fact>]
+let ``temperature and the longest answer come from the environment, and bad values are ignored`` () =
+    let names = [ "SAMAY_TEMPERATURE"; "SAMAY_MAX_TOKENS" ]
+    let previous = names |> List.map Environment.GetEnvironmentVariable
+    let load temperature maxTokens =
+        List.iter2 (fun (name: string) (value: string) -> Environment.SetEnvironmentVariable(name, value)) names [ temperature; maxTokens ]
+        let provider = (Config.load (Some (tempFile ()))).Provider
+        provider.Temperature, provider.MaxTokens
+    try
+        Assert.Equal((0.7, Some 300), load "0.7" "300")
+        Assert.Equal((0.2, None), load null null)
+        for bad in [ "warm"; "NaN"; "Infinity"; "-1" ] do
+            Assert.Equal((0.2, None), load bad "-5")
+    finally
+        List.iter2 (fun (name: string) (value: string) -> Environment.SetEnvironmentVariable(name, value)) names previous
+
+[<Fact>]
+let ``settings files are for the current user only when they are new or hold an API key`` () =
+    if not (OperatingSystem.IsWindows()) then
+        let ownerOnly = UnixFileMode.UserRead ||| UnixFileMode.UserWrite
+        let readable = ownerOnly ||| UnixFileMode.GroupRead ||| UnixFileMode.OtherRead
+        for write in [ (fun path cfg -> Assert.True(Config.trySaveNew path cfg)); Config.save ] do
+            let path = tempFile ()
+            try
+                write path (Config.defaults ())
+                Assert.Equal(ownerOnly, File.GetUnixFileMode path)
+            finally
+                File.Delete path
+        for text, expected in
+            [ """{"provider":{"apiKey":"k"}}""", ownerOnly
+              """{"embeddings":{"apiKey":"k"}}""", ownerOnly
+              """{"provider":{"model":"m"}}""", readable ] do
+            let path = tempFile ()
+            try
+                File.WriteAllText(path, text)
+                File.SetUnixFileMode(path, readable)
+                Config.load (Some path) |> ignore
+                Assert.Equal(expected, File.GetUnixFileMode path)
+                Assert.Equal(text, File.ReadAllText path)
+            finally
+                File.Delete path

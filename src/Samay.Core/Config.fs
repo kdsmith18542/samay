@@ -13,6 +13,7 @@ type ProviderConfig = {
     Model: string
     ApiKey: string option
     Temperature: float
+    /// The longest answer in tokens. None leaves it to the model server.
     MaxTokens: int option
 }
 
@@ -83,7 +84,7 @@ module Config =
                 Model = "local-model"
                 ApiKey = None
                 Temperature = 0.2
-                MaxTokens = Some 1024
+                MaxTokens = None
             }
             Embeddings = None
             Agent = { MaxSteps = 8; MaxContextChars = 12000; UseMemory = true }
@@ -143,7 +144,7 @@ module Config =
         | null | "" -> fallback
         | v ->
             match Double.TryParse(v.Trim(), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
-            | true, f -> f
+            | true, f when Double.IsFinite f && f >= 0.0 -> f
             | _ -> fallback
 
     /// True when the URL host is loopback (localhost / 127.x / ::1).
@@ -220,6 +221,10 @@ module Config =
             Tools = tools
             Recall = recall }
 
+    let private hasApiKey (cfg: SamayConfig) =
+        let isSet (key: string option) = key |> Option.exists (fun k -> not (String.IsNullOrWhiteSpace k))
+        isSet cfg.Provider.ApiKey || (cfg.Embeddings |> Option.exists (fun e -> isSet e.ApiKey))
+
     /// Load configuration from an optional JSON file, layered over defaults, then environment overrides.
     let load (configPath: string option) : SamayConfig =
         let mutable cfg = defaults ()
@@ -260,6 +265,7 @@ module Config =
                 let baseJson = JsonSerializer.SerializeToNode(cfg, jsonOptions)
                 let merged = mergeNodes baseJson fileJson
                 cfg <- JsonSerializer.Deserialize<SamayConfig>(merged.ToJsonString(), jsonOptions)
+                if hasApiKey cfg then PrivateFiles.restrict path
             with ex ->
                 eprintfn "Warning: failed to parse config file %s: %s" path ex.Message
         applyEnv cfg
@@ -267,19 +273,21 @@ module Config =
     /// Load configuration using defaults and environment only.
     let loadDefault () : SamayConfig = load None
 
-    /// Write a config file (default config when omitted).
+    let private writeNew (path: string) (cfg: SamayConfig) =
+        PrivateFiles.createDirectory (Path.GetDirectoryName(Path.GetFullPath path))
+        use writer = new StreamWriter(PrivateFiles.create path)
+        writer.Write(JsonSerializer.Serialize(cfg, jsonOptions))
+
+    /// Write a config file, which only the current user can read on Linux and macOS.
     let save (path: string) (cfg: SamayConfig) =
-        let dir = Path.GetDirectoryName(Path.GetFullPath(path))
-        if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
-        File.WriteAllText(path, JsonSerializer.Serialize(cfg, jsonOptions))
+        if File.Exists path then
+            PrivateFiles.restrict path
+            File.WriteAllText(path, JsonSerializer.Serialize(cfg, jsonOptions))
+        else writeNew path cfg
 
     /// Write a config file only when none exists. Returns false and changes nothing when there is one.
     let trySaveNew (path: string) (cfg: SamayConfig) : bool =
         if File.Exists path then false
         else
-            let dir = Path.GetDirectoryName(Path.GetFullPath(path))
-            if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
-            use stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write)
-            use writer = new StreamWriter(stream)
-            writer.Write(JsonSerializer.Serialize(cfg, jsonOptions))
+            writeNew path cfg
             true

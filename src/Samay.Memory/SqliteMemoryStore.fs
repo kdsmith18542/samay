@@ -62,8 +62,10 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
         if not initialized then
             lock initLock (fun () ->
                 if not initialized then
-                    let dir = Path.GetDirectoryName(Path.GetFullPath dbPath)
-                    if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
+                    PrivateFiles.createDirectory (Path.GetDirectoryName(Path.GetFullPath dbPath))
+                    // SQLite also accepts names that aren't paths, such as ":memory:" and "file:" addresses.
+                    if not (dbPath.StartsWith ':' || dbPath.StartsWith '|' || dbPath.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) then
+                        PrivateFiles.prepareDatabase dbPath
                     use conn = openConn ()
                     use cmd = conn.CreateCommand()
                     cmd.CommandText <-
@@ -912,8 +914,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             let destinationFull = Path.GetFullPath destination
             if String.Equals(sourceFull, destinationFull, StringComparison.Ordinal) then
                 raise (InvalidOperationException("Backup destination must be different from the current database."))
-            let dir = Path.GetDirectoryName destinationFull
-            if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
+            PrivateFiles.createDirectory (Path.GetDirectoryName destinationFull)
+            PrivateFiles.prepareDatabase destinationFull
             use source = openConn ()
             let destinationConnectionString = SqliteConnectionStringBuilder(DataSource = destinationFull).ToString()
             use destinationConnection = new SqliteConnection(destinationConnectionString)

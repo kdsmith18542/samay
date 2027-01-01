@@ -36,6 +36,10 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Fixed
 
+- The MCP server reads and writes UTF-8 on every system, so text with accents or in other scripts is stored correctly on Windows. Text that was already stored incorrectly isn't repaired.
+- The `samay` command prints UTF-8 to files and other programs, and every character to a Windows console.
+- `SAMAY_TEMPERATURE` and `SAMAY_MAX_TOKENS`, and `temperature` and `maxTokens` in the settings file, apply to `samay ask`. By default the model server now decides the longest answer. Settings files written by an earlier `samay init` contain `"maxTokens": 1024`, which is now used: set it to `null` for no limit.
+- The repository builds with .NET 10 SDK 10.0.1xx, which Linux distributions ship.
 - `samay init` leaves an existing settings file unchanged.
 - The capture hook stores a command that failed in a subfolder under the project Claude Code was started in, not under the subfolder's name. Failures already stored keep their project.
 - Stats with `--since` / `since` count a failure as repeated when it matches one from before the window.
@@ -44,6 +48,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Security
 
+- On Linux and macOS, the database, its backups and a settings file with an API key can be read only by your user account. Existing databases and settings files are changed when they are opened; backups made earlier are not. On Windows, files keep the permissions of their folder. See [Who can read the files](docs/command-line.md#who-can-read-the-files).
 - `samay mcp --project DIR` and `--project-id ID` limit the MCP server to one project: it can't read, link or delete records of other projects, also by id. Without them, it serves all projects as before.
 - Git inspection shows only the repository's own files and history, and stops with a message when a repository relies on files outside its folder, as clones made with `--shared`, `--reference` or `--separate-git-dir` do. Linked worktrees and submodules work as before.
 - Git inspection ignores repository-supplied programs, and always runs the git that is installed on `PATH`. It needs git 2.31 or later, doesn't download missing objects, and shows a submodule as changed only when it is at another commit.

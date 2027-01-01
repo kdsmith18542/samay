@@ -42,7 +42,7 @@ The tests use temporary databases and a mock model. They need no network, model 
 
 `.github/workflows/ci.yml` runs on every pull request and on every push to `main`:
 
-- the unit tests on x64 Linux, Arm64 Linux, Intel macOS and Windows with .NET 11, and on x64 and Arm64 Linux with .NET 10
+- the unit tests on x64 Linux, Arm64 Linux, Intel macOS and Windows with .NET 11, and on x64 and Arm64 Linux with .NET 10. The x64 job uses the first .NET 10 SDK version band (10.0.1xx), which Linux distributions ship, and the Arm64 job the newest one
 - the contents of the packages
 - the installed `samay` command, including its MCP server, on the same machines and .NET versions as the unit tests
 
@@ -66,7 +66,3 @@ dotnet tool uninstall Samay.Cli --tool-path artifacts/tool
 ## Releases
 
 Pushing a tag that matches the version in `Directory.Build.props`, such as `v0.1.0`, runs `.github/workflows/release.yml`. It first runs the tests and package checks, then builds self-contained single-file binaries for Linux, macOS and Windows on x64 and Arm64, checksums them and attaches them to a GitHub release.
-
-## Known issues
-
-None at the moment.

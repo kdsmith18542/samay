@@ -11,6 +11,7 @@ Samay is an MCP server for Claude Code, OpenCode, Cline and other MCP clients. A
 - **Failed attempts.** Record what didn't work and why, and search it before trying again. `samay ask` also injects matching failures and workflows into the agent's context automatically.
 - **Automatic capture.** A Claude Code hook records failed shell commands without the agent choosing to.
 - **Automatic recall.** In Claude Code and OpenCode, each prompt gets the past failures and workflows that fit it, without a tool call. Nothing is added when nothing fits.
+- **Private files.** On Linux and macOS, only your user account can read the database, its backups and a settings file with an API key.
 - **Secrets redacted.** Common keys, tokens and credential assignments are removed before anything is stored.
 - **Proven workflows.** A workflow counts as verified only when it comes with evidence, such as a test run or a commit. A failure can be linked to the workflow that solved it, and searches show that solution.
 - **Project notes and documents.** Store decisions, and index a folder of code and Markdown to search its full text.
@@ -21,14 +22,14 @@ Samay is a command-line tool, `samay`, and a set of F# libraries, both for .NET 
 
 ## Install
 
-You need the [.NET 11 SDK](https://dotnet.microsoft.com/download) or a self-contained binary from a tagged GitHub release. To build the package from this repository and install the `samay` command:
+You need the [.NET 11 SDK](https://dotnet.microsoft.com/download). To build the package from this repository and install the `samay` command:
 
 ```sh
 dotnet pack -c Release -o artifacts/packages
 dotnet tool install --global Samay.Cli --source artifacts/packages
 ```
 
-With only the .NET 10 SDK, [set `SamayTfm` first](docs/development.md#building-and-testing). Tagged releases build binaries that don't need the SDK; see [Offline installation](docs/offline.md).
+With only the .NET 10 SDK, [set `SamayTfm` first](docs/development.md#building-and-testing). To run Samay on a machine without .NET, build a self-contained binary; see [Offline installation](docs/offline.md).
 
 ## Quick start
 

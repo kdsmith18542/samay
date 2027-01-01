@@ -157,6 +157,29 @@ module private GitRunner =
             "Some objects of this partial clone are missing, and they are not downloaded here."
         else sprintf "Git failed with exit code %d. Run the command in a terminal to see the reason." exitCode
 
+    /// The git arguments for a supported command.
+    let arguments (command: string) : string list option =
+        // Looking for changes inside a submodule would start git there with the submodule's own settings.
+        let noPrograms = [ "--no-ext-diff"; "--no-textconv"; "--submodule=short" ]
+        match command.Trim().ToLowerInvariant() with
+        | "status" -> Some [ "status"; "--short"; "--branch"; "--ignore-submodules=dirty" ]
+        | "diff" -> Some ("diff" :: "--ignore-submodules=dirty" :: noPrograms)
+        | "log" -> Some [ "log"; "-n"; "20"; "--oneline" ]
+        | "branch" -> Some [ "branch"; "--show-current" ]
+        | "show" -> Some ("show" :: noPrograms @ [ "--stat"; "HEAD" ])
+        | _ -> None
+
+    let formatResult (command: string) (exitCode: int, stdout: string, stderr: string) : ToolResult =
+        let combined =
+            if exitCode = 0 then stdout
+            else stdout + "\n" + describeError exitCode stderr
+        let text = if combined.Length > 32000 then combined.Substring(0, 32000) + "\n...[truncated]" else combined
+        let output =
+            if String.IsNullOrWhiteSpace text then
+                sprintf "git %s: (no output, exit code %d)" command exitCode
+            else text.Trim('\r', '\n').TrimEnd()
+        { Output = output; IsError = exitCode <> 0 }
+
 /// Read-only git inspection tool (status, diff, log, branch, show).
 type GitTool() =
     interface ITool with
@@ -171,34 +194,17 @@ type GitTool() =
             match Map.tryFind "command" args with
             | None -> return { Output = "Missing required argument: command (status|diff|log|branch|show)"; IsError = true }
             | Some command ->
-                // Looking for changes inside a submodule would start git there with the submodule's own settings.
-                let noPrograms = [ "--no-ext-diff"; "--no-textconv"; "--submodule=short" ]
-                let gitArgs =
-                    match command.Trim().ToLowerInvariant() with
-                    | "status" -> Some [ "status"; "--short"; "--branch"; "--ignore-submodules=dirty" ]
-                    | "diff" -> Some ("diff" :: "--ignore-submodules=dirty" :: noPrograms)
-                    | "log" -> Some [ "log"; "-n"; "20"; "--oneline" ]
-                    | "branch" -> Some [ "branch"; "--show-current" ]
-                    | "show" -> Some ("show" :: noPrograms @ [ "--stat"; "HEAD" ])
-                    | _ -> None
-                match gitArgs with
+                match GitRunner.arguments command with
                 | None ->
                     return { Output = sprintf "Unsupported git command '%s'. Supported: status, diff, log, branch, show." command; IsError = true }
                 | Some gitArgs ->
                     try
-                        let! (exitCode, stdout, stderr) = GitRunner.runGit ctx (List.contains gitArgs.Head [ "status"; "diff" ]) gitArgs
-                        let combined =
-                            if exitCode = 0 then stdout
-                            else stdout + "\n" + GitRunner.describeError exitCode stderr
-                        let text = if combined.Length > 32000 then combined.Substring(0, 32000) + "\n...[truncated]" else combined
-                        let output =
-                            if String.IsNullOrWhiteSpace text then
-                                sprintf "git %s: (no output, exit code %d)" command exitCode
-                            else text.Trim('\r', '\n').TrimEnd()
-                        return { Output = output; IsError = exitCode <> 0 }
-                    with
-                    | GitRunner.GitUnavailable message ->
+                        let! result = GitRunner.runGit ctx (List.contains gitArgs.Head [ "status"; "diff" ]) gitArgs
+                        return GitRunner.formatResult command result
+                    with ex ->
+                        let message =
+                            match ex with
+                            | GitRunner.GitUnavailable message -> message
+                            | _ -> ex.Message
                         return { Output = sprintf "Failed to run git: %s" message; IsError = true }
-                    | ex ->
-                        return { Output = sprintf "Failed to run git: %s" ex.Message; IsError = true }
         }

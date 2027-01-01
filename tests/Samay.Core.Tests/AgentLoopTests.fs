@@ -17,7 +17,7 @@ let private mkTempDir () =
 let private settings = { MaxSteps = 4; MaxContextChars = 4000; UseMemory = false }
 
 let private mkDeps (llm: ILLMClient) (tools: ToolRegistry) (memory: IMemoryStore option) : AgentLoop.AgentLoopDeps =
-    { Llm = llm; Tools = tools; Memory = memory; Learning = None; Audit = None; Settings = settings }
+    { Llm = llm; Tools = tools; Memory = memory; Learning = None; Audit = None; Settings = settings; Temperature = 0.2; MaxTokens = None }
 
 let private mkRequest prompt dir maxSteps = {
     ProjectId = "test"
@@ -175,4 +175,19 @@ let ``shell tool is blocked when context disallows shell`` () : Task = task {
     let! result = tools.InvokeAsync("shell", Map.ofList [ "command", "echo hi" ], ctx)
     Assert.True(result.IsError)
     Assert.Contains("disabled by policy", result.Output)
+}
+
+[<Fact>]
+let ``the agent asks the model with the configured temperature and longest answer`` () : Task = task {
+    let config = Config.defaults ()
+    for maxTokens, expected in [ Some 300, Some 300; Some 0, None; None, None ] do
+        let mutable asked : CompletionRequest option = None
+        let llm = MockLlmClient(responder = (fun request -> asked <- Some request; "done"))
+        let store = Samay.Memory.SqliteMemoryStore(Path.Combine(mkTempDir (), "samay.db"), Samay.Memory.HashEmbedder())
+        let configured = { config with Provider = { config.Provider with Temperature = 0.7; MaxTokens = maxTokens } }
+        let agent = Samay.Agent.SamayAgent.createWith configured llm store store store (ToolRegistry [])
+        let! result = agent.AskAsync("test", "hello")
+        Assert.True(result.Succeeded)
+        Assert.Equal(0.7, asked.Value.Temperature)
+        Assert.Equal(expected, asked.Value.MaxTokens)
 }

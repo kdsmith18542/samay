@@ -12,6 +12,7 @@
     <Compile Include="ProjectScope.fs" />
     <Compile Include="Formatting.fs" />
     <Compile Include="Redaction.fs" />
+    <Compile Include="PrivateFiles.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="TaskEngine.fs" />
     <Compile Include="ToolRegistry.fs" />
