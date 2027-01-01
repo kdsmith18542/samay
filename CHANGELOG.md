@@ -38,6 +38,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 - The MCP server reads and writes UTF-8 on every system, so text with accents or in other scripts is stored correctly on Windows. Text that was already stored incorrectly isn't repaired.
 - The `samay` command prints UTF-8 to files and other programs, and every character to a Windows console.
+- The git and shell tools of `samay ask` keep accents and other scripts in what commands print on Windows, and the git tool shows file names with such characters instead of escape codes.
 - `SAMAY_TEMPERATURE` and `SAMAY_MAX_TOKENS`, and `temperature` and `maxTokens` in the settings file, apply to `samay ask`. By default the model server now decides the longest answer. Settings files written by an earlier `samay init` contain `"maxTokens": 1024`, which is now used: set it to `null` for no limit.
 - The repository builds with .NET 10 SDK 10.0.1xx, which Linux distributions ship.
 - `samay init` leaves an existing settings file unchanged.

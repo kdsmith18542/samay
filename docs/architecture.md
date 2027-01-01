@@ -45,6 +45,7 @@ A new run replaces changed entries and removes those of deleted files, in one tr
 - The git tool shows only the files and history of the repository that the folder belongs to. It stops with a message when a repository relies on files outside its own folder, such as objects borrowed from another clone. Linked worktrees and submodules work. Git's error messages are replaced with fixed ones.
 - `ProjectScope` limits the stores to one project. The MCP server uses it when it is started for one project.
 - Writing files and running shell commands must be turned on.
+- On Windows, the shell tool reads each line of output as UTF-8, or in the console's code page when it isn't valid UTF-8.
 - In offline mode, addresses that aren't on this machine are refused.
 
 ## Extending

@@ -46,8 +46,8 @@ type ShellTool() =
                         psi.RedirectStandardInput <- true
                         psi.UseShellExecute <- false
                         use proc = Process.Start(psi)
-                        let outTask = proc.StandardOutput.ReadToEndAsync()
-                        let errTask = proc.StandardError.ReadToEndAsync()
+                        let outTask = CommandOutput.readAsync proc.StandardOutput
+                        let errTask = CommandOutput.readAsync proc.StandardError
                         let waitTask = proc.WaitForExitAsync(ctx.CancellationToken)
                         let! completed = Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromSeconds(float timeoutSeconds), ctx.CancellationToken))
                         let timedOut = not (Object.ReferenceEquals(completed, waitTask))

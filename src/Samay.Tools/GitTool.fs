@@ -30,11 +30,13 @@ module private GitRunner =
             |> Seq.map (fun dir -> Path.Combine(dir, name))
             |> Seq.tryFind isProgram)
 
-    /// Settings for every command: no file watcher, no hooks and no signature check.
+    /// Settings for every command: no file watcher, no hooks, no signature check, and UTF-8 text without escape codes.
     let private fixedSettings = [
         "core.fsmonitor", "false"
         "core.hooksPath", "/dev/null"
         "log.showSignature", "false"
+        "core.quotePath", "false"
+        "i18n.logOutputEncoding", "UTF-8"
     ]
 
     /// Start git with extra settings that win over the repository's, and no network access.
@@ -47,6 +49,8 @@ module private GitRunner =
             psi.WorkingDirectory <- ctx.WorkingDirectory
             psi.RedirectStandardOutput <- true
             psi.RedirectStandardError <- true
+            psi.StandardOutputEncoding <- Text.UTF8Encoding false
+            psi.StandardErrorEncoding <- Text.UTF8Encoding false
             psi.UseShellExecute <- false
             psi.Environment["GIT_NO_LAZY_FETCH"] <- "1"
             psi.Environment["GIT_ALLOW_PROTOCOL"] <- "none"
