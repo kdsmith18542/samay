@@ -168,7 +168,7 @@ type SearchFilesTool() =
                                                 let line = lines.[lineNo - 1]
                                                 if line.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 then
                                                     let rel =
-                                                        try Path.GetRelativePath(rootFull, file) with _ -> file
+                                                        try Path.GetRelativePath(rootFull, file).Replace('\\', '/') with _ -> file
                                                     let snippet =
                                                         let trimmed = line.Trim()
                                                         if trimmed.Length > 200 then trimmed.Substring(0, 200) + "..." else trimmed
