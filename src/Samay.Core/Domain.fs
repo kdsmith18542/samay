@@ -106,6 +106,21 @@ type FailureRecord = {
     ResolvedByWorkflowId: int64 option
 }
 
+/// Summary of everything Samay has stored for a project (or for all projects).
+[<CLIMutable>]
+type ProjectStats = {
+    ProjectId: string option
+    Memories: int
+    Notes: int
+    IndexEntries: int
+    Failures: int
+    RepeatedFailures: int
+    RepeatRate: float
+    LinkedFailures: int
+    Workflows: int
+    VerifiedWorkflows: int
+}
+
 /// Audit trail entry.
 [<CLIMutable>]
 type AuditEvent = {

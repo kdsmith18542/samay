@@ -58,6 +58,10 @@ type IAuditLog =
     abstract member WriteAsync: event: AuditEvent * ct: CancellationToken -> Task<unit>
     abstract member ListAsync: limit: int * ct: CancellationToken -> Task<AuditEvent list>
 
+/// Aggregate counts and repeat-failure summary.
+type IStatsStore =
+    abstract member GetProjectStatsAsync: projectId: string option * ct: CancellationToken -> Task<ProjectStats>
+
 /// Execution context handed to a tool at invocation time.
 type ToolContext = {
     ProjectId: string
