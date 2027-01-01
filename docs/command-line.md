@@ -60,7 +60,7 @@ At most 500 files are indexed unless `--max-files` is given, and files over 256 
 
 `samay hook install claude` adds the hook for failed commands and for [automatic recall](#automatic-recall) to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing. `samay hook uninstall claude` removes the Samay hook while keeping other settings and hooks. `samay hook status claude` exits 0 when both capture hooks are installed and 1 otherwise, and says whether recall is installed.
 
-The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The event's `cwd` folder name is the project id unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
+The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The name of the folder that Claude Code was started in is the project id, also for commands that run in a subfolder, unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
 
 Common secrets are replaced with `[REDACTED]` before any memory, workflow, failure or audit event is stored:
 
@@ -84,7 +84,7 @@ When you send a prompt, Samay looks for failures and workflows of the same proje
 
 **What is added.** At most three notes of one line each and 1,500 characters in total, or nothing when nothing fits. A note gives the date, the command or title, the error and, when one is linked, the workflow that solved it. Failures that repeat each other are shown once. The notes are introduced as records of earlier work, not instructions. OpenCode keeps them in the message's metadata and sends them with the message; the prompt you see doesn't change.
 
-**Which project.** Claude Code recalls the project named after the folder it was started in, and OpenCode the one named after its open folder. A command that failed in a subfolder is recorded under the subfolder's name, so it isn't recalled for the project. Failures that the hook captured in another existing folder with the same name are left out; failures and workflows recorded through MCP or the command line have no folder, so give projects with the same folder name different ids. The MCP tools store under `default` unless `projectId` is given.
+**Which project.** Claude Code recalls the project named after the folder it was started in, and OpenCode the one named after its open folder. Failures that the hook captured outside that folder are left out while the folder they ran in exists, because another project can have the same name; failures and workflows recorded through MCP or the command line have no folder, so give projects with the same folder name different ids. The MCP tools store under `default` unless `projectId` is given.
 
 **Delay.** The prompt waits for the notes. When `samay` is missing, fails or finds its database locked, the prompt goes on without them. The Claude Code hook gives up after 2 seconds and the OpenCode plugin after 3.
 

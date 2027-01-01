@@ -214,8 +214,9 @@ module ClaudeCodeHooks =
         let normalized = name.Trim().ToLowerInvariant()
         normalized = "" || shellTools.Contains normalized
 
-    let private projectIdFromCwd (cwd: string option) =
-        match cwd with
+    /// The project id for a folder: its name, or "default" when it has none.
+    let projectIdFromFolder (folder: string option) : string =
+        match folder with
         | None -> "default"
         | Some path ->
             let trimmed = path.Trim().TrimEnd('/', '\\')
@@ -232,12 +233,12 @@ module ClaudeCodeHooks =
             |> Option.defaultValue s
             |> fun line -> line.Trim()
 
-    let private buildFailure (projectIdOverride: string option) (parsed: ParsedHook) : FailureRecord =
+    let private buildFailure (projectIdOverride: string option) (projectDir: string option) (parsed: ParsedHook) : FailureRecord =
         let projectId =
             projectIdOverride
             |> Option.filter nonBlank
             |> Option.map (fun s -> s.Trim())
-            |> Option.defaultValue (projectIdFromCwd parsed.Cwd)
+            |> Option.defaultWith (fun () -> projectIdFromFolder (projectDir |> Option.filter nonBlank |> Option.orElse parsed.Cwd))
         // Redact before shortening: a secret cut in half no longer looks like one.
         let command = SecretRedaction.redact parsed.Command
         let titleLine = firstLine command
@@ -260,8 +261,9 @@ module ClaudeCodeHooks =
         }
 
     /// Parse one Claude Code hook payload and record it when it is a failed shell command.
+    /// `projectDir` is the folder the session started in. It names the project, because a command can run in a subfolder.
     /// Returns Ok None for successful commands, other tools and interrupted commands.
-    let captureAsync (learning: ILearningStore) (projectIdOverride: string option) (json: string) (ct: CancellationToken) : Task<Result<FailureRecord option, string>> = task {
+    let captureAsync (learning: ILearningStore) (projectIdOverride: string option) (projectDir: string option) (json: string) (ct: CancellationToken) : Task<Result<FailureRecord option, string>> = task {
         match parseHookInput json with
         | Error message -> return Error message
         | Ok parsed ->
@@ -271,7 +273,7 @@ module ClaudeCodeHooks =
             elif String.IsNullOrWhiteSpace parsed.Command then return Ok None
             else
                 try
-                    let! saved = learning.RecordFailureAsync(buildFailure projectIdOverride parsed, ct)
+                    let! saved = learning.RecordFailureAsync(buildFailure projectIdOverride projectDir parsed, ct)
                     return Ok (Some saved)
                 with ex ->
                     return Error ex.Message

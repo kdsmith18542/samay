@@ -1,7 +1,6 @@
 namespace Samay.Agent
 
 open System
-open System.IO
 open System.Text.Json.Nodes
 open System.Threading
 open System.Threading.Tasks
@@ -18,10 +17,6 @@ module AutomaticRecall =
     // Claude Code moves longer texts to a file.
     let private largestText = 9000
 
-    let private folderName (path: string) =
-        let name = path.Trim().TrimEnd('/', '\\').Split([| '/'; '\\' |]) |> Array.last
-        if String.IsNullOrWhiteSpace name || name.EndsWith ':' then "default" else name
-
     /// The text to add to a prompt, or "" when recall is off or nothing fits. `folders` are the folders the project
     /// is open in; the first one names the project unless an id is given.
     let findAsync (config: SamayConfig) (projectId: string option) (folders: string list) (prompt: string) (ct: CancellationToken) : Task<string> = task {
@@ -31,7 +26,7 @@ module AutomaticRecall =
             let id =
                 match projectId |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) with
                 | Some given -> given.Trim()
-                | None -> folders |> List.tryHead |> Option.map folderName |> Option.defaultValue "default"
+                | None -> ClaudeCodeHooks.projectIdFromFolder (List.tryHead folders)
             let store = SqliteMemoryStore(config.DbPath, SamayAgent.createEmbedder config)
             let! failures, workflows = store.ReadForRecallAsync(id, maxRecords, ct)
             return

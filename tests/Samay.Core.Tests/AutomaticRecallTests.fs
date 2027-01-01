@@ -43,6 +43,30 @@ let ``recall uses the folder name as the project and can be turned off`` () : Ta
 }
 
 [<Fact>]
+let ``recall finds a failure from a subfolder of the project`` () : Task = task {
+    let project = Path.Combine(newFolder (), "shop")
+    let subfolder = Path.Combine(project, "api")
+    Directory.CreateDirectory subfolder |> ignore
+    let config = { Config.defaults () with DbPath = Path.Combine(newFolder (), "samay.db") }
+    let learning = SqliteMemoryStore(config.DbPath, LocalEmbeddingClient()) :> ILearningStore
+    let event = JsonObject()
+    event.["hook_event_name"] <- JsonValue.Create "PostToolUseFailure"
+    event.["tool_name"] <- JsonValue.Create "Bash"
+    event.["cwd"] <- JsonValue.Create subfolder
+    event.["tool_input"] <- JsonNode.Parse """{"command":"docker build -t api ."}"""
+    event.["error"] <- JsonValue.Create "Exit code 1\nERROR: No matching distribution found for torch"
+    let capture projectId = ClaudeCodeHooks.captureAsync learning projectId (Some project) (event.ToJsonString()) CancellationToken.None
+    match! capture None with
+    | Ok (Some saved) -> Assert.Equal("shop", saved.ProjectId)
+    | other -> Assert.Fail(sprintf "%A" other)
+    let! found = find config None [ project ] "the docker build can't find torch"
+    Assert.Contains("docker build -t api .", found)
+    match! capture (Some "chosen") with
+    | Ok (Some saved) -> Assert.Equal("chosen", saved.ProjectId)
+    | other -> Assert.Fail(sprintf "%A" other)
+}
+
+[<Fact>]
 let ``a slow or failing recall adds nothing`` () : Task = task {
     let limit = TimeSpan.FromMilliseconds 100.0
     let! failed = AutomaticRecall.withinAsync limit (fun _ -> failwith "broken")

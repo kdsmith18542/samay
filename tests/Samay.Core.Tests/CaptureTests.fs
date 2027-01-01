@@ -16,7 +16,7 @@ let private mkLearning () =
     store :> ILearningStore
 
 let private capture learning projectId json =
-    ClaudeCodeHooks.captureAsync learning projectId json CancellationToken.None
+    ClaudeCodeHooks.captureAsync learning projectId None json CancellationToken.None
 
 [<Fact>]
 let ``captures a failed Bash command from Claude Code`` () : Task = task {

@@ -36,6 +36,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Fixed
 
+- The capture hook stores a command that failed in a subfolder under the project Claude Code was started in, not under the subfolder's name. Failures already stored keep their project.
 - Stats with `--since` / `since` count a failure as repeated when it matches one from before the window.
 - Failures recorded by the capture hook are compared by their command and error output, so unrelated commands no longer count as repeats. Existing databases are updated when they are opened, and their repeat counts can change.
 - The MCP server answers bad values, malformed requests and failed tool calls with an error instead of stopping, and long sessions no longer overflow the stack.

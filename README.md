@@ -78,7 +78,7 @@ To record failed Claude Code shell commands and recall them automatically, insta
 samay hook install claude
 ```
 
-It adds `PostToolUse`, `PostToolUseFailure` and `UserPromptSubmit` entries to `~/.claude/settings.json` and keeps any settings or hooks that are already there. The hook uses the folder name of the command's working directory as the project id, like `samay index` and `samay ask`.
+It adds `PostToolUse`, `PostToolUseFailure` and `UserPromptSubmit` entries to `~/.claude/settings.json` and keeps any settings or hooks that are already there. The hook uses the name of the folder Claude Code was started in as the project id, like `samay index` and `samay ask`.
 
 ### Automatic recall
 

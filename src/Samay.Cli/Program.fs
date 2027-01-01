@@ -191,11 +191,14 @@ let private readStdin () =
     use reader = new StreamReader(Console.OpenStandardInput(), Text.UTF8Encoding false)
     reader.ReadToEnd()
 
+/// The folder a Claude Code session started in. It stays the same when a command changes the working directory.
+let private claudeProjectDir () = Option.ofObj (Environment.GetEnvironmentVariable "CLAUDE_PROJECT_DIR")
+
 /// Claude Code adds the output to the prompt. It is empty when nothing fits, and also when recall fails or is slow.
 let private runHookPrompt (p: ParsedArgs) (prompt: string) (cwd: string option) : Task<int> = task {
     let! text =
         AutomaticRecall.withinAsync AutomaticRecall.timeLimit (fun ct -> task {
-            let folders = List.choose id [ Option.ofObj (Environment.GetEnvironmentVariable "CLAUDE_PROJECT_DIR"); cwd ]
+            let folders = List.choose id [ claudeProjectDir (); cwd ]
             return! AutomaticRecall.findAsync (loadConfig p) (flagOpt "--project-id" p) folders prompt ct
         })
     if text <> "" then printfn "%s" (AutomaticRecall.claudeCodeOutput text)
@@ -211,7 +214,7 @@ let private runHookFailure (p: ParsedArgs) (payload: string) : Task<int> = task 
             flagOpt "--project-id" p
             |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
             |> Option.map (fun s -> s.Trim())
-        let! result = ClaudeCodeHooks.captureAsync learning projectId payload CancellationToken.None
+        let! result = ClaudeCodeHooks.captureAsync learning projectId (claudeProjectDir ()) payload CancellationToken.None
         match result with
         | Ok (Some saved) ->
             if hasFlag "--json" p then printResultJson (box saved)

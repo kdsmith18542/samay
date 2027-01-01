@@ -33,7 +33,7 @@ let version =
     |> Option.map (fun e -> e.Value.Trim())
     |> Option.defaultValue ""
 
-let run (workingDir: string) (exe: string) (arguments: string list) (stdinText: string option) (timeoutMs: int) =
+let runWith (environment: (string * string) list) (workingDir: string) (exe: string) (arguments: string list) (stdinText: string option) (timeoutMs: int) =
     let psi = ProcessStartInfo(exe)
     psi.UseShellExecute <- false
     psi.RedirectStandardOutput <- true
@@ -45,6 +45,8 @@ let run (workingDir: string) (exe: string) (arguments: string list) (stdinText: 
     // Ignore any SAMAY_* variables from the calling environment so the checks are reproducible.
     for key in psi.Environment.Keys |> Seq.filter (fun k -> k.StartsWith("SAMAY_", StringComparison.OrdinalIgnoreCase)) |> Seq.toList do
         psi.Environment.Remove key |> ignore
+    psi.Environment.Remove "CLAUDE_PROJECT_DIR" |> ignore
+    for name, value in environment do psi.Environment.[name] <- value
     use proc = new Process()
     proc.StartInfo <- psi
     if not (proc.Start()) then fail (sprintf "could not start %s" exe)
@@ -61,6 +63,8 @@ let run (workingDir: string) (exe: string) (arguments: string list) (stdinText: 
     let stdout = outTask.GetAwaiter().GetResult()
     let stderr = errTask.GetAwaiter().GetResult()
     proc.ExitCode, stdout, stderr
+
+let run = runWith []
 
 let checkExit (what: string) (code: int) (stdout: string) (stderr: string) =
     if code <> 0 then
@@ -223,6 +227,21 @@ let checks () =
             [ "recall"; "--project"; hookedCwd; "--config"; configPath; "--db"; hookDb ] (Some "npm run build fails with exit code 1") 60000
     checkExit "samay recall" code out err
     checkContains "samay recall" "npm run build" out
+    // A command that fails in a subfolder belongs to the folder the session started in.
+    let subfolder = Path.Combine(hookedCwd, "api")
+    Directory.CreateDirectory subfolder |> ignore
+    let subfolderFailure =
+        sprintf """{"cwd":%s,"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"docker build -t api ."},"error":"No matching distribution found for torch"}"""
+            (JsonSerializer.Serialize subfolder)
+    let code, out, err =
+        runWith [ "CLAUDE_PROJECT_DIR", hookedCwd ] tempRoot toolPath
+            [ "hook"; "claude"; "--config"; configPath; "--db"; hookDb ] (Some subfolderFailure) 60000
+    checkExit "samay hook claude in a subfolder" code out err
+    let code, out, err =
+        run tempRoot toolPath
+            [ "recall"; "the docker build can't find torch"; "--project"; hookedCwd; "--config"; configPath; "--db"; hookDb ] None 60000
+    checkExit "samay recall of a subfolder's failure" code out err
+    checkContains "samay recall of a subfolder's failure" "docker build -t api ." out
     let broken = Path.Combine(tempRoot, "broken.db")
     File.WriteAllText(broken, String.replicate 200 "not a database ")
     let code, out, err =
