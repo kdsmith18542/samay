@@ -99,8 +99,8 @@ include:
   - local: .gitlab/ci/gate.yml
 ```
 
-The existing `.gitlab-ci.yml` jobs (`dotnet-build`, `dotnet-test`, `nuget-pack`) keep running until
-they are removed. Once the gate is green, delete them so only the gate runs.
+If the legacy jobs (`dotnet-build`, `dotnet-test`, `nuget-pack`) are still present, remove them
+once the gate passes so only the gate runs.
 
 The default workflow rules in `gate.yml` are:
 

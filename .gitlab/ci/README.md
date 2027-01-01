@@ -1,7 +1,7 @@
 # Samay GitLab CI gate
 
-This directory holds the opt-in conformance gate for Samay. It is new and does not edit the
-existing `.gitlab-ci.yml`; wire it in when the working tree is ready to commit.
+This directory holds the opt-in conformance gate for Samay. Include it from `.gitlab-ci.yml`
+to enable it.
 
 ## Files
 
