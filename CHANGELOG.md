@@ -10,6 +10,10 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 - The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `stats`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
 - `samay memory recent` and `memory_recent` skip indexed files and chunks unless `--include-index` / `includeIndex` is used.
 - A tagged GitHub release workflow builds self-contained .NET 11 binaries for Linux, macOS and Windows on x64 and Arm64, with checksums.
+- Stored timestamps are normalized to UTC, so stats `--since` filters compare correctly across time zones.
+- Folder indexing covers additional code and text formats, including Kotlin, Swift, Ruby, PHP, Scala, Lua, Zig, PowerShell, MDX and plain text.
+- `samay failures get <id>` and `samay workflows get <id>` show one record, and `samay doctor --json` prints its report as JSON and respects `--hook-command`.
+- Searching older failures or workflows recomputes and saves missing embeddings for next time.
 - `samay backup <path>` copies the database consistently, including recent WAL writes.
 - Partial `embeddings` objects in config files load correctly, `SAMAY_EMBEDDINGS_KIND` selects `local` or `hash`, and `--hook-command` sets the command stored by Claude Code hook install/uninstall.
 - `memory recent` and `memory_recent` accept a `--kind` / `kind` filter.

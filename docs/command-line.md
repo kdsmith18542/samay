@@ -6,8 +6,8 @@ Run `samay --help` for the list of commands and options.
 | --- | --- |
 | `samay mcp` | run the MCP server over stdio |
 | `samay memory add\|search\|recent\|get\|delete` | manage project notes |
-| `samay failures search\|list\|record\|link` | manage failed attempts and link one to its solution |
-| `samay workflows search\|record` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
+| `samay failures search\|list\|record\|get\|link` | manage failed attempts, view one, and link one to its solution |
+| `samay workflows search\|record\|get` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
 | `samay stats` | summarize memories, failures, repeated failures and workflows |
 | `samay backup` | copy the SQLite database to a consistent backup file |
 | `samay hook claude` | handle one Claude Code hook event from stdin |
@@ -15,7 +15,7 @@ Run `samay --help` for the list of commands and options.
 | `samay hook uninstall claude` | remove the capture hooks from Claude Code's settings file |
 | `samay index` | index a folder |
 | `samay ask "PROMPT"` | run the agent on a prompt; needs a model server, or `--mock` |
-| `samay doctor` | check the settings and the database |
+| `samay doctor` | check the settings, database and Claude hook; add `--json` for JSON output |
 | `samay init` | write a default settings file |
 | `samay version` | print the version |
 
@@ -47,7 +47,7 @@ Each hit has `record.title`, such as `guide.md [lines 12-40]`, `record.content` 
 
 Indexing again makes the index match the folder: changed files are replaced and deleted files are removed. Notes, workflows and failures don't change. Use one project id per folder, because indexing a second folder under the same id replaces the first one's index.
 
-At most 500 files are indexed unless `--max-files` is given, and files over 256 KB are skipped. JSON, YAML, TOML and CSS files are searchable by their first 1,500 characters only.
+At most 500 files are indexed unless `--max-files` is given, and files over 256 KB are skipped. JSON, YAML, TOML and CSS files are searchable by their first 1,500 characters only. Code and text formats include F#, C#, TypeScript, JavaScript, Python, Go, Rust, Java, C/C++, Kotlin, Swift, Ruby, PHP, Scala, Lua, Zig, PowerShell, Markdown, MDX, HTML, SQL, shell and plain text.
 
 ## Capture hooks
 

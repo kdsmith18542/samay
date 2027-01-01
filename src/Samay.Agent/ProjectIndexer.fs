@@ -33,16 +33,18 @@ module ProjectIndexer =
         set [ ".git"; "node_modules"; "bin"; "obj"; ".venv"; "venv"; "dist"; "build"; "coverage-report"; ".vs"; ".idea"; ".samay"; ".next"; "target" ]
 
     let private textExtensions =
-        set [ ".fs"; ".fsx"; ".fsproj"; ".cs"; ".csproj"; ".ts"; ".tsx"; ".js"; ".jsx"; ".py"; ".go"; ".rs"; ".java"; ".c"; ".h"; ".cpp"; ".md"; ".json"; ".yml"; ".yaml"; ".toml"; ".sh"; ".sql"; ".html"; ".css"; ".vue"; ".svelte" ]
+        set [ ".fs"; ".fsx"; ".fsproj"; ".cs"; ".csproj"; ".ts"; ".tsx"; ".js"; ".jsx"; ".py"; ".go"; ".rs"; ".java"; ".c"; ".h"; ".cpp"; ".md"; ".mdx"; ".txt"; ".json"; ".yml"; ".yaml"; ".toml"; ".sh"; ".sql"; ".html"; ".css"; ".vue"; ".svelte"; ".kt"; ".kts"; ".swift"; ".rb"; ".php"; ".scala"; ".lua"; ".zig"; ".ps1" ]
 
     let private codeExtensions =
-        set [ ".fs"; ".fsx"; ".cs"; ".ts"; ".tsx"; ".js"; ".jsx"; ".py"; ".go"; ".rs"; ".java"; ".c"; ".h"; ".cpp"; ".vue"; ".svelte" ]
+        set [ ".fs"; ".fsx"; ".cs"; ".ts"; ".tsx"; ".js"; ".jsx"; ".py"; ".go"; ".rs"; ".java"; ".c"; ".h"; ".cpp"; ".vue"; ".svelte"; ".kt"; ".kts"; ".swift"; ".rb"; ".php"; ".scala"; ".lua"; ".zig"; ".ps1" ]
 
-    let private docExtensions = set [ ".md"; ".html" ]
+    let private docExtensions = set [ ".md"; ".mdx"; ".html"; ".txt" ]
 
     /// Files whose whole text is indexed in chunks. Data files such as JSON are left out because
     /// lock files would fill the index; only their opening text is indexed.
     let private chunkedExtensions = codeExtensions + docExtensions + set [ ".sql"; ".sh" ]
+
+    // Include common code and text formats in the extension lists above.
 
     let private summaryKind = MemoryKinds.ProjectIndex
     let private codeChunkKind = MemoryKinds.CodeChunk
@@ -82,7 +84,16 @@ module ProjectIndexer =
         | ".go" -> "go"
         | ".rs" -> "rust"
         | ".java" -> "java"
-        | ".md" -> "markdown"
+        | ".kt" | ".kts" -> "kotlin"
+        | ".swift" -> "swift"
+        | ".rb" -> "ruby"
+        | ".php" -> "php"
+        | ".scala" -> "scala"
+        | ".lua" -> "lua"
+        | ".zig" -> "zig"
+        | ".ps1" -> "powershell"
+        | ".md" | ".mdx" -> "markdown"
+        | ".txt" -> "text"
         | ".json" -> "json"
         | ".yml" | ".yaml" -> "yaml"
         | ".toml" -> "toml"
