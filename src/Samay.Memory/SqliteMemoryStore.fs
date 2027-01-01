@@ -171,6 +171,32 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             Detail = reader.GetString 5
         }
 
+    let normalize (record: MemoryRecord) : MemoryRecord =
+        {
+            record with
+                Id = if String.IsNullOrWhiteSpace record.Id then Guid.NewGuid().ToString("N") else record.Id
+                Kind = if String.IsNullOrWhiteSpace record.Kind then "note" else record.Kind
+                CreatedAt = if record.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else record.CreatedAt
+        }
+
+    let writeMemoryAsync (conn: SqliteConnection) (tx: SqliteTransaction) (stored: MemoryRecord) (embedding: float32 array) (ct: CancellationToken) : Task<unit> = task {
+        use cmd = conn.CreateCommand()
+        cmd.Transaction <- tx
+        cmd.CommandText <-
+            "INSERT OR REPLACE INTO memories (Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt, Embedding) VALUES ($id, $project, $kind, $title, $content, $tags, $importance, $created, $embedding)"
+        cmd.Parameters.AddWithValue("$id", stored.Id) |> ignore
+        cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
+        cmd.Parameters.AddWithValue("$kind", stored.Kind) |> ignore
+        cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
+        cmd.Parameters.AddWithValue("$content", stored.Content) |> ignore
+        cmd.Parameters.AddWithValue("$tags", encodeTags stored.Tags) |> ignore
+        cmd.Parameters.AddWithValue("$importance", stored.Importance) |> ignore
+        cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
+        cmd.Parameters.AddWithValue("$embedding", box (encodeEmbedding embedding)) |> ignore
+        let! _ = cmd.ExecuteNonQueryAsync(ct)
+        return ()
+    }
+
     member private _.EmbedOneAsync(text: string, ct: CancellationToken) : Task<float32 array> = task {
         if String.IsNullOrWhiteSpace text then return [||]
         else
@@ -193,28 +219,10 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
 
         member this.StoreAsync(record, ct) = task {
             ensureInitialized ()
-            let id = if String.IsNullOrWhiteSpace record.Id then Guid.NewGuid().ToString("N") else record.Id
-            let stored = {
-                record with
-                    Id = id
-                    Kind = if String.IsNullOrWhiteSpace record.Kind then "note" else record.Kind
-                    CreatedAt = if record.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else record.CreatedAt
-            }
+            let stored = normalize record
             let! embedding = this.EmbedOneAsync(stored.Title + "\n" + stored.Content, ct)
             use conn = openConn ()
-            use cmd = conn.CreateCommand()
-            cmd.CommandText <-
-                "INSERT OR REPLACE INTO memories (Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt, Embedding) VALUES ($id, $project, $kind, $title, $content, $tags, $importance, $created, $embedding)"
-            cmd.Parameters.AddWithValue("$id", stored.Id) |> ignore
-            cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
-            cmd.Parameters.AddWithValue("$kind", stored.Kind) |> ignore
-            cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
-            cmd.Parameters.AddWithValue("$content", stored.Content) |> ignore
-            cmd.Parameters.AddWithValue("$tags", encodeTags stored.Tags) |> ignore
-            cmd.Parameters.AddWithValue("$importance", stored.Importance) |> ignore
-            cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
-            cmd.Parameters.AddWithValue("$embedding", box (encodeEmbedding embedding)) |> ignore
-            let! _ = cmd.ExecuteNonQueryAsync(ct)
+            do! writeMemoryAsync conn null stored embedding ct
             return stored
         }
 
@@ -304,6 +312,44 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             cmd.Parameters.AddWithValue("$id", id) |> ignore
             let! affected = cmd.ExecuteNonQueryAsync(ct)
             return affected > 0
+        }
+
+        member _.ListByKindAsync(projectId, kinds, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            let results = ResizeArray<MemoryRecord>()
+            for kind in List.distinct kinds do
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt FROM memories WHERE ProjectId = $project AND Kind = $kind"
+                cmd.Parameters.AddWithValue("$project", projectId) |> ignore
+                cmd.Parameters.AddWithValue("$kind", kind) |> ignore
+                use! reader = cmd.ExecuteReaderAsync(ct)
+                while reader.Read() do
+                    results.Add(readMemory reader)
+            return List.ofSeq results
+        }
+
+        member this.ApplyAsync(upserts, deleteIds, ct) = task {
+            ensureInitialized ()
+            // Embeddings may come from a slow server, so they are ready before the write lock is taken.
+            let prepared = ResizeArray<MemoryRecord * float32 array>()
+            for record in upserts do
+                ct.ThrowIfCancellationRequested()
+                let stored = normalize record
+                let! embedding = this.EmbedOneAsync(stored.Title + "\n" + stored.Content, ct)
+                prepared.Add(stored, embedding)
+            use conn = openConn ()
+            use tx = conn.BeginTransaction()
+            for id in deleteIds do
+                use cmd = conn.CreateCommand()
+                cmd.Transaction <- tx
+                cmd.CommandText <- "DELETE FROM memories WHERE Id = $id"
+                cmd.Parameters.AddWithValue("$id", id) |> ignore
+                let! _ = cmd.ExecuteNonQueryAsync(ct)
+                ()
+            for stored, embedding in prepared do
+                do! writeMemoryAsync conn tx stored embedding ct
+            do! tx.CommitAsync(ct)
         }
 
     // -------------------- ILearningStore --------------------

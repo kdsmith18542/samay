@@ -1,7 +1,6 @@
 # Samay GitLab CI gate
 
-This directory holds the opt-in conformance gate for Samay. Include it from `.gitlab-ci.yml`
-to enable it.
+This directory holds Samay's CI gate. `.gitlab-ci.yml` includes `gate.yml` and defines only the stages.
 
 ## Files
 
@@ -14,17 +13,7 @@ to enable it.
 | `check-packages.fsx` | verifies exact package set, nuspec metadata, TFM/assets/tool entry; writes `SHA256SUMS` |
 | `conformance.fsx` | installs nothing itself; runs the installed `samay` tool and checks CLI + MCP stdio |
 
-## Enabling it
-
-`.gitlab-ci.yml` already defines `stages: [build, test, package]`, which the gate jobs use. Add
-the include near the top of `.gitlab-ci.yml`:
-
-```yaml
-include:
-  - local: .gitlab/ci/gate.yml
-```
-
-Then run a pipeline (or open a merge request).
+## Pipelines
 
 `gate.yml` includes default top-level `workflow: rules` so only one pipeline runs per branch or
 merge request (plus tag pipelines):
@@ -92,21 +81,6 @@ Samay targets `net11.0` only (`Directory.Build.props`, packages and tests). A .N
 would fail with `NETSDK1045`, so the gate deliberately has one Linux .NET 11 leg. To add .NET 10,
 multi-target the libraries first and then add a parallel job with a digest-pinned
 `mcr.microsoft.com/dotnet/sdk:10.0` image. See [docs/development.md](../../docs/development.md#why-there-is-no-net-10-leg).
-
-## Replacing the old jobs
-
-The existing `.gitlab-ci.yml` still defines `dotnet-build`, `dotnet-test` and `nuget-pack`. Once
-the gate jobs pass on a pipeline:
-
-1. Remove those three jobs (and the now-unused `stages`, `variables` and `default` blocks).
-2. Keep `include: - local: .gitlab/ci/gate.yml` and the `stages:` list (`build`, `test`,
-   `package`). If you copy the `workflow:` rules into `.gitlab-ci.yml`, keep them equivalent to
-   the ones in `gate.yml`.
-3. Do not carry over the old `reports:junit` entry for TRX files; GitLab expects JUnit XML, not
-   TRX. The gate uploads TRX as a plain artifact.
-
-The old `dotnet-test` job also relies on build artifacts that do not include `tests/*/bin/`, so
-its `--no-build` step can fail. The gate's test job builds the test projects itself.
 
 ## Running the checks locally
 

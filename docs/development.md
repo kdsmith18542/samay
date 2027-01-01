@@ -92,15 +92,12 @@ To adopt Fantomas later: add `.editorconfig` with `fsharp_*` settings, add
 The gate lives in [`.gitlab/ci/gate.yml`](../.gitlab/ci/gate.yml). It defines jobs only (no
 `stages`), uses the `build`, `test` and `package` stages already defined in `.gitlab-ci.yml`, and
 provides default top-level `workflow: rules` so only one pipeline runs per branch or merge request
-(plus tag pipelines). To enable it, add this near the top of `.gitlab-ci.yml`:
+(plus tag pipelines). `.gitlab-ci.yml` includes it:
 
 ```yaml
 include:
   - local: .gitlab/ci/gate.yml
 ```
-
-If the legacy jobs (`dotnet-build`, `dotnet-test`, `nuget-pack`) are still present, remove them
-once the gate passes so only the gate runs.
 
 The default workflow rules in `gate.yml` are:
 
@@ -163,18 +160,6 @@ SDK job would fail with `NETSDK1045`. Adding .NET 10 is a code change, not a CI 
 the libraries in `Directory.Build.props` (`net10.0;net11.0`), confirm every package supports
 `net10.0`, then add a parallel gate job using a digest-pinned `mcr.microsoft.com/dotnet/sdk:10.0`
 image. Until then the gate runs a single Linux .NET 11 leg; no Windows or macOS legs are defined.
-
-### Existing `.gitlab-ci.yml` jobs
-
-The legacy jobs duplicate the gate and have two known problems that the gate avoids:
-
-- `dotnet-test` needs `dotnet-build`, but `dotnet-build` only uploads `src/*/bin/Release/net11.0/`.
-  Built test assemblies under `tests/*/bin/` are not passed to the test job, so `--no-build` can
-  fail there. The gate test job builds and runs the tests in its own job.
-- `dotnet-test` lists `tests/*/TestResults/results.trx` under `reports:junit`. GitLab's test report
-  parser expects JUnit XML, not TRX. The gate uploads TRX as a plain artifact; adding a JUnit
-  logger package such as `JunitXml.TestLogger` to the test projects later would enable the test
-  report widget.
 
 ### Test results and packages
 
@@ -269,5 +254,7 @@ only. Offline installation and self-contained publishing are covered in
   planned in [PLAN.md](PLAN.md) but are not implemented.
 - The repository history still contains an embedding API key that must be rotated before the
   repository becomes public. See [PLAN.md](PLAN.md) and [legacy/README.md](../legacy/README.md).
+- After `samay index`, `memory recent` and `memory_recent` mostly list index entries, because they are the newest
+  records.
 - Shell commands are not sandboxed once `--allow-shell` is enabled; file writes and shell are off
   by default.

@@ -5,11 +5,6 @@
 # default top-level `workflow:` to avoid duplicate branch and merge request pipelines; if
 # `.gitlab-ci.yml` defines its own `workflow:`, the main file takes precedence.
 #
-# Enable it from `.gitlab-ci.yml`:
-#
-#   include:
-#     - local: .gitlab/ci/gate.yml
-#
 # The image is pinned by manifest-list digest (checked 2026-12-31; .NET SDK 11.0.101 on Ubuntu
 # 26.04). Update the digest when Microsoft ships a new SDK image; `gate:hygiene` fails if the image
 # is unpinned or does not match `TargetFramework` in Directory.Build.props.
@@ -17,9 +12,8 @@
 # Samay targets net11.0 only. There is deliberately no .NET 10 job: a .NET 10 SDK cannot build
 # net11.0. See docs/development.md#why-there-is-no-net-10-leg.
 
-# One pipeline per branch or merge request, plus tag pipelines. Jobs without their own rules (the
-# existing jobs in .gitlab-ci.yml) follow these rules too. A workflow in .gitlab-ci.yml overrides
-# this block.
+# One pipeline per branch or merge request, plus tag pipelines. A workflow in .gitlab-ci.yml
+# overrides this block.
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

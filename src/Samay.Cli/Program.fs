@@ -440,6 +440,10 @@ let private runIndex (p: ParsedArgs) : Task<int> = task {
             if hasFlag "--json" p then printResultJson (box result)
             else
                 printfn "Indexed %d files (%d chunks, %d symbols, %d skipped) into project '%s'" result.FilesIndexed result.ChunksIndexed result.SymbolsIndexed result.SkippedFiles result.ProjectId
+                if result.EntriesRemoved > 0 then
+                    printfn "Removed %d outdated index entries" result.EntriesRemoved
+            if result.FilesOverLimit > 0 then
+                eprintfn "Warning: %d files were left out by the limit of %d. Use --max-files to raise it." result.FilesOverLimit maxFiles
             return 0
     with ex ->
         eprintfn "Error: %s" ex.Message

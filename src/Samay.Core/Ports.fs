@@ -34,6 +34,10 @@ type IMemoryStore =
     abstract member SearchAsync: query: MemoryQuery * ct: CancellationToken -> Task<MemoryHit list>
     abstract member RecentAsync: projectId: string option * limit: int * ct: CancellationToken -> Task<MemoryRecord list>
     abstract member DeleteAsync: id: string * ct: CancellationToken -> Task<bool>
+    /// Every record of the given kinds in a project.
+    abstract member ListByKindAsync: projectId: string * kinds: string list * ct: CancellationToken -> Task<MemoryRecord list>
+    /// Store records and delete ids as one change: either all of it is saved or none of it.
+    abstract member ApplyAsync: upserts: MemoryRecord list * deleteIds: string list * ct: CancellationToken -> Task<unit>
 
 /// Store for verified workflows and failed attempts (self-learning loop).
 type ILearningStore =

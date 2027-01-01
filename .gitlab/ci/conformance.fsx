@@ -164,6 +164,25 @@ let checks () =
     checkContains "samay memory search" "Conformance smoke" out
     ok "samay memory add/search round-trips through SQLite"
 
+    let docs = Path.Combine(tempRoot, "docs")
+    Directory.CreateDirectory docs |> ignore
+    let filler = String.replicate 200 "An ordinary line of text.\n"
+    File.WriteAllText(Path.Combine(docs, "guide.md"), "# Guide\n" + filler + "## Rotation\nThe zanzibar key rotates quarterly.\n")
+    File.WriteAllText(Path.Combine(docs, "old.md"), "The walrus setting is enabled.\n")
+    let indexDb = Path.Combine(tempRoot, "index.db")
+    let indexed (args: string list) =
+        let code, out, err =
+            run tempRoot toolPath (args @ [ "--config"; configPath; "--db"; indexDb; "--project-id"; "docs"; "--json" ]) None 60000
+        checkExit (String.concat " " ("samay" :: args)) code out err
+        out
+    indexed [ "index"; "--project"; docs ] |> ignore
+    checkContains "search of indexed docs" "zanzibar key rotates" (indexed [ "memory"; "search"; "zanzibar" ])
+    File.Delete(Path.Combine(docs, "old.md"))
+    indexed [ "index"; "--project"; docs ] |> ignore
+    if (indexed [ "memory"; "search"; "walrus" ]).Trim() <> "[]" then
+        fail "samay index kept the text of a deleted file"
+    ok "samay index covers whole documents and drops deleted files"
+
     // 4. MCP over stdio.
     let mcpDb = Path.Combine(tempRoot, "mcp.db")
     let requests =

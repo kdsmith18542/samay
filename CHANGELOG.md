@@ -45,6 +45,13 @@ describes the modular branch in this repository.
 - Target framework moved to `net11.0`. `Directory.Build.props` sets version `0.1.0` and the MIT
   license expression.
 
+- `samay index` stores the full text of longer code, Markdown, HTML, SQL and shell files in chunks. Before, only
+  the first 1,500 characters of a Markdown file, and about the first 1,000 lines of a code file, could be found.
+- Indexing again removes entries for deleted, renamed and shortened files, and saves all changes together.
+- `samay index` warns when `--max-files` leaves files out.
+- `IMemoryStore` has two new members, `ListByKindAsync` and `ApplyAsync`.
+- `.gitlab-ci.yml` runs the gate in `.gitlab/ci/gate.yml` instead of the previous three jobs.
+
 ### Removed
 
 - The HTTP API (`Samay.Api`, `Samay.Api.Tests`) and the VS Code extension were retired and moved

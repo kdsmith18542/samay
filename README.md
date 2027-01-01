@@ -162,6 +162,23 @@ instances for tests or custom wiring; `MockLlmClient` is built in.
 `samay mcp`, `samay ask "<prompt>"`, `samay memory add|search|recent|get|delete`, `samay failures search|list|record`,
 `samay workflows search|record`, `samay index`, `samay doctor`, `samay init`. Run `samay --help` for options.
 
+### Search a folder from another program
+
+`samay index` and `samay memory search --json` need no model server, and print JSON that other programs can read:
+
+```bash
+samay index --project ./docs --project-id docs --db ./docs.db --json
+samay memory search "how are keys rotated" --project-id docs --db ./docs.db --limit 5 --json
+```
+
+Each hit has `record.title` (`guide.md [lines 12-40]`), `record.content` (the exact text) and `score`. The exit code is 0
+on success, including when nothing matches (`[]`), 2 for wrong usage and 1 for other errors, which go to stderr.
+
+Indexing again updates the index to match the folder: changed files are replaced and deleted files are removed.
+Use one project id per folder, because indexing a second folder under the same id replaces the first one's index.
+Notes, workflows and failures are not affected. At most 500 files are indexed unless `--max-files` is given, and files
+over 256 KB are skipped.
+
 ## Safety
 
 - File tools are confined to the workspace, including through symlinks.

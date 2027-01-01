@@ -16,11 +16,17 @@ type ProjectIndexResult = {
     FilesIndexed: int
     ChunksIndexed: int
     SymbolsIndexed: int
+    /// Files not indexed for any reason, including those counted in FilesOverLimit.
     SkippedFiles: int
+    /// Indexable files left out because the file limit was reached.
+    FilesOverLimit: int
+    /// Entries from earlier runs removed because their file or section no longer exists.
+    EntriesRemoved: int
 }
 
-/// Indexes workspace files into the Brain as project-index memories (one per file)
-/// and code-chunk memories for large code files. Deterministic ids make re-indexing idempotent.
+/// Indexes workspace files into the Brain as project-index memories (one per file), plus code-chunk
+/// and doc-chunk memories that cover the full text of longer files. After a run the project's index
+/// matches the files on disk: changed entries are replaced and entries for deleted files are removed.
 module ProjectIndexer =
 
     let private skippedDirs =
@@ -31,6 +37,19 @@ module ProjectIndexer =
 
     let private codeExtensions =
         set [ ".fs"; ".fsx"; ".cs"; ".ts"; ".tsx"; ".js"; ".jsx"; ".py"; ".go"; ".rs"; ".java"; ".c"; ".h"; ".cpp"; ".vue"; ".svelte" ]
+
+    let private docExtensions = set [ ".md"; ".html" ]
+
+    /// Files whose whole text is indexed in chunks. Data files such as JSON are left out because
+    /// lock files would fill the index; only their opening text is indexed.
+    let private chunkedExtensions = codeExtensions + docExtensions + set [ ".sql"; ".sh" ]
+
+    let private summaryKind = "project-index"
+    let private codeChunkKind = "code-chunk"
+    let private docChunkKind = "doc-chunk"
+
+    /// Characters of the file's opening text kept in its project-index entry.
+    let private summaryChars = 1500
 
     let private symbolPatterns = [
         Regex(@"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Compiled)
@@ -91,90 +110,174 @@ module ProjectIndexer =
                             result.Add name
         List.ofSeq result
 
-    let private collectFiles (root: string) : string list =
-        let acc = ResizeArray<string>()
-        let rec walk (dir: string) =
-            try
-                // Links are skipped: they can leave the workspace or loop.
-                for f in Directory.EnumerateFiles dir do
-                    if isNull (FileInfo(f).LinkTarget) then acc.Add f
-                for d in Directory.EnumerateDirectories dir do
-                    let name = Path.GetFileName d
-                    if not (skippedDirs.Contains name) && isNull (DirectoryInfo(d).LinkTarget) then walk d
-            with _ -> ()
-        walk root
-        List.ofSeq acc
+    /// Split lines into chunks that together cover the whole text, as (first line, last line, text), 1-based.
+    /// A chunk ends at maxLines or maxChars, or at a boundary line once it holds minChars.
+    /// Consecutive chunks share up to `overlap` lines, except across a boundary.
+    let private chunkLines (maxLines: int) (maxChars: int) (minChars: int) (overlap: int) (boundaries: bool[]) (lines: string[]) : (int * int * string) list =
+        // Lines longer than a chunk are cut into pieces that keep their line number.
+        let pieces =
+            [| for i in 0 .. lines.Length - 1 do
+                let line = lines.[i]
+                if line.Length <= maxChars then yield i, line, boundaries.[i]
+                else
+                    for start in 0 .. maxChars .. line.Length - 1 do
+                        yield i, line.Substring(start, min maxChars (line.Length - start)), (start = 0 && boundaries.[i]) |]
+        let chunks = ResizeArray<int * int * string>()
+        let mutable start = 0
+        while start < pieces.Length do
+            let mutable stop = start
+            let mutable chars = 0
+            let mutable atBoundary = false
+            let mutable full = false
+            while not full && stop < pieces.Length do
+                let _, text, isBoundary = pieces.[stop]
+                if stop > start && isBoundary && chars >= minChars then
+                    atBoundary <- true
+                    full <- true
+                elif stop > start && (stop - start >= maxLines || chars + text.Length + 1 > maxChars) then
+                    full <- true
+                else
+                    chars <- chars + text.Length + 1
+                    stop <- stop + 1
+            let text = pieces.[start .. stop - 1] |> Array.map (fun (_, t, _) -> t) |> String.concat "\n"
+            let firstLine, _, _ = pieces.[start]
+            let lastLine, _, _ = pieces.[stop - 1]
+            if not (String.IsNullOrWhiteSpace text) then
+                chunks.Add(firstLine + 1, lastLine + 1, text)
+            // Keep the overlap small next to the chunk, so short char-limited chunks still move forward.
+            let shared = if atBoundary || stop >= pieces.Length then 0 else min overlap ((stop - start) / 6)
+            start <- stop - shared
+        List.ofSeq chunks
 
-    /// Index a project directory into the memory store. Re-indexing the same files replaces their entries.
+    /// Markdown headings outside fenced code blocks.
+    let private headingLines (lines: string[]) : bool[] =
+        let mutable fence = ""
+        lines
+        |> Array.map (fun line ->
+            let t = line.TrimStart()
+            if fence <> "" then
+                if t.StartsWith fence then fence <- ""
+                false
+            elif t.StartsWith "```" then
+                fence <- "```"
+                false
+            elif t.StartsWith "~~~" then
+                fence <- "~~~"
+                false
+            else Regex.IsMatch(line, @"^ {0,3}#{1,6}\s"))
+
+    let private chunkFile (ext: string) (lines: string[]) =
+        if docExtensions.Contains ext then
+            let boundaries = if ext = ".md" then headingLines lines else Array.create lines.Length false
+            chunkLines Int32.MaxValue 2000 500 2 boundaries lines
+        else
+            chunkLines 120 4000 Int32.MaxValue 20 (Array.create lines.Length false) lines
+
+    /// All files under the root in a stable order, and the directories that could not be read.
+    let private collectFiles (root: string) : string list * string list =
+        let files = ResizeArray<string>()
+        let unreadable = ResizeArray<string>()
+        let rec walk (dir: string) =
+            let subdirs =
+                try
+                    // Links are skipped: they can leave the workspace or loop.
+                    files.AddRange(Directory.GetFiles dir |> Array.filter (fun f -> isNull (FileInfo(f).LinkTarget)))
+                    Directory.GetDirectories dir
+                    |> Array.filter (fun d -> not (skippedDirs.Contains(Path.GetFileName d)) && isNull (DirectoryInfo(d).LinkTarget))
+                with :? IOException | :? UnauthorizedAccessException ->
+                    unreadable.Add dir
+                    [||]
+            for d in subdirs do walk d
+        walk root
+        files.Sort StringComparer.Ordinal
+        List.ofSeq files, List.ofSeq unreadable
+
+    /// Index a project directory into the memory store so that the project's index matches the directory.
+    /// A project id stands for one directory: indexing another directory under the same id replaces the
+    /// first one's index. Notes, workflows and failures are never touched. All changes are saved together,
+    /// so an interrupted run leaves the previous index as it was.
     let indexProjectAsync (memory: IMemoryStore) (projectId: string) (root: string) (maxFiles: int) (ct: CancellationToken) : Task<ProjectIndexResult> = task {
         let rootFull = Path.GetFullPath root
         if not (Directory.Exists rootFull) then
             raise (DirectoryNotFoundException(sprintf "Project root not found: %s" root))
-        let files = collectFiles rootFull
+        let relative (path: string) = Path.GetRelativePath(rootFull, path).Replace('\\', '/')
+        let files, unreadableDirs = collectFiles rootFull
+        if List.contains rootFull unreadableDirs then
+            raise (UnauthorizedAccessException(sprintf "Project root cannot be read: %s" root))
+        let records = ResizeArray<MemoryRecord>()
+        let unreadableFiles = ResizeArray<string>()
         let mutable indexed = 0
         let mutable chunks = 0
         let mutable symbolsTotal = 0
         let mutable skipped = 0
+        let mutable overLimit = 0
         let now = DateTimeOffset.UtcNow
         for file in files do
-            if indexed >= maxFiles then
-                skipped <- skipped + 1
-            else
-                try
-                    let ext = Path.GetExtension(file).ToLowerInvariant()
-                    let info = FileInfo(file)
-                    if not (textExtensions.Contains ext) || info.Length > 262144L then
+            ct.ThrowIfCancellationRequested()
+            let ext = Path.GetExtension(file).ToLowerInvariant()
+            let relPath = relative file
+            try
+                if not (textExtensions.Contains ext) || FileInfo(file).Length > 262144L then
+                    skipped <- skipped + 1
+                elif indexed >= maxFiles then
+                    skipped <- skipped + 1
+                    overLimit <- overLimit + 1
+                else
+                    let text = File.ReadAllText file
+                    if text.Contains('\000') then
                         skipped <- skipped + 1
                     else
-                        let text = File.ReadAllText file
-                        if text.Contains('\000') then
-                            skipped <- skipped + 1
-                        else
-                            let relPath = Path.GetRelativePath(rootFull, file).Replace('\\', '/')
-                            let lang = languageOf ext
-                            let lines = text.Split('\n')
-                            let symbols = if codeExtensions.Contains ext then extractSymbols lines else []
-                            let symbolText = if symbols.IsEmpty then "(none detected)" else String.concat ", " symbols
-                            let summary =
+                        let lang = languageOf ext
+                        let lines = text.Split('\n')
+                        let symbols = if codeExtensions.Contains ext then extractSymbols lines else []
+                        let symbolText = if symbols.IsEmpty then "(none detected)" else String.concat ", " symbols
+                        records.Add {
+                            Id = stableId (projectId + ":" + relPath)
+                            ProjectId = projectId
+                            Kind = summaryKind
+                            Title = relPath
+                            Content =
                                 sprintf "File: %s\nLanguage: %s | Lines: %d\nSymbols: %s\n\n%s"
-                                    relPath lang lines.Length symbolText (truncate 1500 text)
-                            let record = {
-                                Id = stableId (projectId + ":" + relPath)
-                                ProjectId = projectId
-                                Kind = "project-index"
-                                Title = relPath
-                                Content = summary
-                                Tags = [ lang; "indexed" ]
-                                Importance = 0.4
-                                CreatedAt = now
-                            }
-                            let! _ = memory.StoreAsync(record, ct)
-                            indexed <- indexed + 1
-                            symbolsTotal <- symbolsTotal + symbols.Length
-                            if codeExtensions.Contains ext && lines.Length > 120 then
-                                let chunkSize = 120
-                                let step = 100
-                                let starts =
-                                    [ for i in 0 .. 9 do
-                                        let start = i * step
-                                        if start < lines.Length then yield start ]
-                                for chunkIndex, start in List.indexed starts do
-                                    let last = min (start + chunkSize - 1) (lines.Length - 1)
-                                    let chunkText = String.concat "\n" (lines.[start .. last])
-                                    let chunkRecord = {
-                                        Id = stableId (sprintf "%s:%s#%d" projectId relPath chunkIndex)
-                                        ProjectId = projectId
-                                        Kind = "code-chunk"
-                                        Title = sprintf "%s [lines %d-%d]" relPath (start + 1) (last + 1)
-                                        Content = truncate 4000 chunkText
-                                        Tags = [ lang; "chunk" ]
-                                        Importance = 0.2
-                                        CreatedAt = now
-                                    }
-                                    let! _ = memory.StoreAsync(chunkRecord, ct)
-                                    chunks <- chunks + 1
-                with _ ->
-                    skipped <- skipped + 1
+                                    relPath lang lines.Length symbolText (truncate summaryChars text)
+                            Tags = [ lang; "indexed" ]
+                            Importance = 0.4
+                            CreatedAt = now
+                        }
+                        indexed <- indexed + 1
+                        symbolsTotal <- symbolsTotal + symbols.Length
+                        // Shorter files are already complete in their project-index entry.
+                        if chunkedExtensions.Contains ext && text.Length > summaryChars then
+                            for chunkIndex, (first, last, chunkText) in List.indexed (chunkFile ext lines) do
+                                records.Add {
+                                    Id = stableId (sprintf "%s:%s#%d" projectId relPath chunkIndex)
+                                    ProjectId = projectId
+                                    Kind = if docExtensions.Contains ext then docChunkKind else codeChunkKind
+                                    Title = sprintf "%s [lines %d-%d]" relPath first last
+                                    Content = chunkText
+                                    Tags = [ lang; "chunk" ]
+                                    Importance = 0.2
+                                    CreatedAt = now
+                                }
+                                chunks <- chunks + 1
+            with :? IOException | :? UnauthorizedAccessException ->
+                skipped <- skipped + 1
+                unreadableFiles.Add relPath
+
+        // Entries of files that exist but could not be read this time are kept.
+        let couldNotRead (title: string) =
+            unreadableFiles.Exists(fun f -> title = f || title.StartsWith(f + " [lines ", StringComparison.Ordinal))
+            || unreadableDirs |> List.exists (fun d -> title.StartsWith(relative d + "/", StringComparison.Ordinal))
+        let current = records |> Seq.map (fun r -> r.Id) |> Set.ofSeq
+        let! existing = memory.ListByKindAsync(projectId, [ summaryKind; codeChunkKind; docChunkKind ], ct)
+        let stale =
+            existing
+            |> List.filter (fun r ->
+                // The tags tell index entries from notes that were stored by hand with the same kind.
+                (List.contains "indexed" r.Tags || List.contains "chunk" r.Tags)
+                && not (current.Contains r.Id)
+                && not (couldNotRead r.Title))
+            |> List.map (fun r -> r.Id)
+        do! memory.ApplyAsync(List.ofSeq records, stale, ct)
         return {
             ProjectId = projectId
             Root = rootFull
@@ -182,5 +285,7 @@ module ProjectIndexer =
             ChunksIndexed = chunks
             SymbolsIndexed = symbolsTotal
             SkippedFiles = skipped
+            FilesOverLimit = overLimit
+            EntriesRemoved = stale.Length
         }
     }

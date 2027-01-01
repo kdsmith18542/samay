@@ -66,7 +66,8 @@ Schema:
 - `SamayAgent` type + factory module: `SamayAgent.create config` builds the embedder, SQLite store, provider and tool registry from configuration, then exposes `AskAsync`, `RunAsync`, `BuildContextAsync`.
 - `SamayAgent.createWith` accepts explicit ports for tests/custom composition; `SamayAgent.createStore` is shared by the MCP server and CLI.
 - `MemoryTools` exposes `memory_store`, `memory_search`, `workflow_search`, `failure_search` to the agent, scoped to `ToolContext.ProjectId`.
-- `ProjectIndexer.indexProjectAsync` walks a workspace (skipping VCS/build/dependency dirs), extracts symbols with per-language regexes, stores one `project-index` memory per text file with deterministic SHA-256-derived ids (re-indexing is idempotent), and stores `code-chunk` memories (120-line windows, 100-line step, max 10 per file) for large code files.
+- `ProjectIndexer.indexProjectAsync` walks a workspace (skipping VCS/build/dependency dirs), extracts symbols with per-language regexes and stores one `project-index` memory per text file, holding its first 1,500 characters. Longer code, Markdown, HTML, SQL and shell files are also stored in full as chunks: `code-chunk` (up to 120 lines or 4,000 characters, with some overlap) and `doc-chunk` (up to 2,000 characters, split at Markdown headings where possible). JSON, YAML, TOML and CSS files are not chunked, so lock files do not fill the index.
+- Re-indexing makes the index match the directory. Ids are SHA-256-derived, so changed entries are replaced, and entries whose file or section is gone are deleted, including files now left out by the file limit. Entries of files that could not be read are kept. Everything is saved in one transaction through `IMemoryStore.ApplyAsync`. A project id stands for one directory.
 - Offline enforcement lives here: `Offline=true` rejects non-loopback provider/embedding base URLs and the Anthropic provider.
 
 ### Samay.Mcp
