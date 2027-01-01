@@ -138,6 +138,15 @@ let checks () =
         fail "samay init wrote a config file without a provider section"
     ok "samay init writes a config file"
 
+    let ownConfig = Path.Combine(tempRoot, "own-config.json")
+    let ownText = """{"provider":{"apiKey":"keep-me"}}"""
+    File.WriteAllText(ownConfig, ownText)
+    let code, out, err = run tempRoot toolPath [ "init"; "--config"; ownConfig ] None 30000
+    checkExit "samay init with an existing file" code out err
+    checkContains "samay init with an existing file" "left unchanged" out
+    if File.ReadAllText ownConfig <> ownText then fail "samay init changed an existing config file"
+    ok "samay init keeps an existing config file"
+
     let dataDir = Path.Combine(tempRoot, "data")
     let code, out, err =
         run tempRoot toolPath [ "doctor"; "--config"; configPath; "--data-dir"; dataDir; "--mock" ] None 60000
@@ -555,6 +564,67 @@ let checks () =
     if propInt toolError "code" <> Some -32602 then
         fail (sprintf "MCP unknown tool error code = %A, expected -32602" (propInt toolError "code"))
     ok "MCP ping, unknown method (-32601) and unknown tool (-32602) responses are correct"
+
+    // MCP limited to the project named after a folder.
+    let projectDir = Path.Combine(tempRoot, "other-project")
+    Directory.CreateDirectory projectDir |> ignore
+    let mcpIn (workingDir: string) (arguments: string list) =
+        let input =
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"MCP conformance"}}}""" + "\n"
+        run workingDir toolPath ([ "mcp"; "--config"; configPath; "--db"; mcpDb ] @ arguments) (Some input) 60000
+    let code, out, err = mcpIn projectDir []
+    checkExit "samay mcp for all projects" code out err
+    checkContains "samay mcp for all projects" "Stored over stdio" out
+    for arguments in [ [ "--project"; "." ]; [ "--project-id"; "other-project" ] ] do
+        let code, out, err = mcpIn projectDir arguments
+        checkExit "samay mcp for one project" code out err
+        checkContains "samay mcp for one project" "project=other-project" err
+        if out.Contains("Stored over stdio", StringComparison.Ordinal) then fail "samay mcp for one project showed another project's memory"
+    for arguments in [ [ "--project-id"; "" ]; [ "--project"; "no-such-folder" ] ] do
+        let code, _, _ = mcpIn projectDir arguments
+        if code = 0 then fail (sprintf "samay mcp accepted %A" arguments)
+    ok "samay mcp --project and --project-id serve one project"
+
+    // The agent's git tool, in a folder that holds a file called git. A small local server stands in for the model.
+    let gitDir = Path.Combine(tempRoot, "git-project")
+    Directory.CreateDirectory gitDir |> ignore
+    let code, out, err = run gitDir "git" [ "init"; "-q"; "-b"; "samay-branch" ] None 30000
+    checkExit "git init" code out err
+    let marker = Path.Combine(tempRoot, "ran")
+    let planted = Path.Combine(gitDir, (if OperatingSystem.IsWindows() then "git.exe" else "git"))
+    if OperatingSystem.IsWindows() then
+        File.WriteAllText(planted, "not a program")
+    else
+        File.WriteAllText(planted, sprintf "#!/bin/sh\ntouch '%s'\n" marker)
+        File.SetUnixFileMode(planted, UnixFileMode.UserRead ||| UnixFileMode.UserExecute)
+    let port =
+        use probe = new Net.Sockets.TcpListener(Net.IPAddress.Loopback, 0)
+        probe.Start()
+        (probe.LocalEndpoint :?> Net.IPEndPoint).Port
+    use listener = new Net.HttpListener()
+    listener.Prefixes.Add(sprintf "http://localhost:%d/" port)
+    listener.Start()
+    let mutable toolResult = ""
+    let answers = [ """{"tool":"git","arguments":{"command":"branch"}}"""; "done" ]
+    let model =
+        Threading.Tasks.Task.Run(fun () ->
+            for answer in answers do
+                let context = listener.GetContext()
+                use reader = new StreamReader(context.Request.InputStream)
+                toolResult <- reader.ReadToEnd()
+                let message = JsonSerializer.Serialize {| model = "m"; choices = [| {| message = {| role = "assistant"; content = answer |} |} |] |}
+                let bytes = Text.Encoding.UTF8.GetBytes message
+                context.Response.ContentType <- "application/json"
+                context.Response.OutputStream.Write(bytes, 0, bytes.Length)
+                context.Response.Close())
+    let modelConfig = Path.Combine(tempRoot, "model.json")
+    File.WriteAllText(modelConfig, sprintf """{"provider":{"baseUrl":"http://localhost:%d/v1"}}""" port)
+    let code, out, err = run gitDir toolPath [ "ask"; "which branch"; "--config"; modelConfig; "--db"; Path.Combine(tempRoot, "ask.db") ] None 60000
+    checkExit "samay ask" code out err
+    if not (model.Wait 10000) then fail "samay ask did not send the tool's result to the model"
+    checkContains "the git tool's result" "samay-branch" toolResult
+    if File.Exists marker then fail "the git tool ran a file from the current folder"
+    ok "the git tool runs the installed git, not a file in the current folder"
 
 try
     checks ()

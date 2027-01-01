@@ -27,11 +27,13 @@ For example:
 - `SAMAY_OFFLINE=true` accepting a model or embeddings address that isn't on this machine
 - API keys or stored memories that leak into error messages or output
 - a malformed MCP message or a malicious repository that runs code or uses up memory
-- one project reading or deleting another project's memories
+- one project reading or deleting another project's memories through `samay ask`, or through an MCP server limited to a project with `--project` or `--project-id`
 
 These limits are known and documented, so they aren't vulnerabilities by themselves:
 
 - Shell commands aren't sandboxed once `--allow-shell` is given.
+- An MCP server started without `--project` or `--project-id` serves every project, and so does the command line. All projects share one database file, which any program running as you can read.
+- The git tool runs programs from your own git settings, such as Git LFS filters.
 - Text in prompts, files and repositories can influence an agent. The tool permissions are the boundary.
 - Secrets are redacted before memories, workflows, failures and audit events are stored. Redaction is best-effort and does not cover every possible format.
 - A model or embeddings server that you set receives what is sent to it. `SAMAY_OFFLINE=true` checks addresses, not the system's network access.

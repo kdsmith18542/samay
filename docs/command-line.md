@@ -4,7 +4,7 @@ Run `samay --help` for the list of commands and options.
 
 | Command | What it does |
 | --- | --- |
-| `samay mcp` | run the MCP server over stdio |
+| `samay mcp` | run the MCP server over stdio, for all projects or [for one](#limiting-the-mcp-server-to-one-project) |
 | `samay memory add\|search\|recent\|get\|delete` | manage project notes |
 | `samay failures search\|list\|record\|get\|delete\|link` | manage failed attempts, view or delete one, and link one to its solution |
 | `samay workflows search\|record\|get\|delete` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
@@ -19,7 +19,7 @@ Run `samay --help` for the list of commands and options.
 | `samay index` | index a folder |
 | `samay ask "PROMPT"` | run the agent on a prompt; needs a model server, or `--mock` |
 | `samay doctor` | check the settings, database, hooks and plugin; add `--json` for JSON output |
-| `samay init` | write a default settings file |
+| `samay init` | write a default settings file; an existing one is left unchanged |
 | `samay version` | print the version |
 
 | Option | Meaning |
@@ -28,6 +28,7 @@ Run `samay --help` for the list of commands and options.
 | `--data-dir DIR` | the data folder, which holds `samay.db` |
 | `--config FILE` | the settings file |
 | `--project DIR` | the folder for `index`, `ask` and `recall` (default: the current folder) |
+| `--project DIR`, `--project-id ID` with `mcp` | the one project to serve (default: all) |
 | `--project-id ID` | the project; `index`, `ask`, `recall` and `hook claude` use the folder's name by default, and commands that store something use `default` |
 | `--limit N` | the most results to return |
 | `--workflow ID` | the workflow to link in `samay failures link` |
@@ -42,6 +43,18 @@ Run `samay --help` for the list of commands and options.
 | `--json` | print JSON |
 
 The exit code is 0 on success, including when a search finds nothing, 2 for wrong usage and 1 for other errors. Errors go to stderr.
+
+## Limiting the MCP server to one project
+
+| Command | Projects it serves |
+| --- | --- |
+| `samay mcp` | all; `projectId` selects one, and records stored without it go to `default` |
+| `samay mcp --project DIR` | the one named after the folder; `.` is the folder that the MCP client starts the server in |
+| `samay mcp --project-id ID` | the one with this id |
+
+A limited server uses its project for every tool, so the tools have no `projectId` parameter, and a call with another project's id is refused. Records of other projects are reported as not found, also when their id is given. Folders with the same name share a project; give them different ids with `--project-id`.
+
+The `samay` commands themselves, such as `samay memory get ID`, work on all projects.
 
 ## Indexing a folder
 
@@ -84,7 +97,7 @@ When you send a prompt, Samay looks for failures and workflows of the same proje
 
 **What is added.** At most three notes of one line each and 1,500 characters in total, or nothing when nothing fits. A note gives the date, the command or title, the error and, when one is linked, the workflow that solved it. Failures that repeat each other are shown once. The notes are introduced as records of earlier work, not instructions. OpenCode keeps them in the message's metadata and sends them with the message; the prompt you see doesn't change.
 
-**Which project.** Claude Code recalls the project named after the folder it was started in, and OpenCode the one named after its open folder. Failures that the hook captured outside that folder are left out while the folder they ran in exists, because another project can have the same name; failures and workflows recorded through MCP or the command line have no folder, so give projects with the same folder name different ids. The MCP tools store under `default` unless `projectId` is given.
+**Which project.** Claude Code recalls the project named after the folder it was started in, and OpenCode the one named after its open folder. Failures that the hook captured outside that folder are left out while the folder they ran in exists, because another project can have the same name; failures and workflows recorded through MCP or the command line have no folder, so give projects with the same folder name different ids. The MCP tools store under `default` unless `projectId` is given or the server is [limited to a project](#limiting-the-mcp-server-to-one-project).
 
 **Delay.** The prompt waits for the notes. When `samay` is missing, fails or finds its database locked, the prompt goes on without them. The Claude Code hook gives up after 2 seconds and the OpenCode plugin after 3.
 

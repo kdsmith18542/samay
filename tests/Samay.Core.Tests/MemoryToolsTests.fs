@@ -73,3 +73,21 @@ let ``agent memory tools validate required arguments`` () : Task = task {
     let! link = (find "failure_link").ExecuteAsync(Map.ofList [ "failure_id", "0"; "workflow_id", "0" ], ctx)
     Assert.True(link.IsError)
 }
+
+[<Fact>]
+let ``agent tools only link failures of their own project`` () : Task = task {
+    let dir = Path.Combine(Path.GetTempPath(), "samay-tools-" + Guid.NewGuid().ToString("N"))
+    let store = SqliteMemoryStore(Path.Combine(dir, "samay.db"), HashEmbedder() :> IEmbeddingClient)
+    let learning = store :> ILearningStore
+    let call project name args =
+        (MemoryTools.create (store :> IMemoryStore) learning |> List.find (fun t -> t.Schema.Name = name)).ExecuteAsync(
+            Map.ofList args,
+            { ProjectId = project; WorkingDirectory = dir; AllowWrite = false; AllowShell = false; CancellationToken = CancellationToken.None })
+    let! _ = call "p1" "failure_record" [ "title", "Locked"; "error", "SQLITE_BUSY" ]
+    let! _ = call "p1" "workflow_record" [ "title", "Enable WAL"; "plan", "Set WAL mode" ]
+    let link = [ "failure_id", "1"; "workflow_id", "1" ]
+    let! other = call "p2" "failure_link" link
+    Assert.True other.IsError
+    let! own = call "p1" "failure_link" link
+    Assert.False(own.IsError, own.Output)
+}

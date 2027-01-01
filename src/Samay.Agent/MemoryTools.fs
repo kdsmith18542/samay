@@ -228,7 +228,7 @@ module MemoryTools =
             member _.ExecuteAsync(args, ctx) = task {
                 match Map.tryFind "failure_id" args |> Option.bind tryInt64, Map.tryFind "workflow_id" args |> Option.bind tryInt64 with
                 | Some failureId, Some workflowId when failureId > 0L && workflowId > 0L ->
-                    let! linked = learning.LinkFailureToWorkflowAsync(failureId, workflowId, ctx.CancellationToken)
+                    let! linked = (ProjectScope.learning ctx.ProjectId learning).LinkFailureToWorkflowAsync(failureId, workflowId, ctx.CancellationToken)
                     if linked then
                         return { Output = sprintf "Linked failure #%d to workflow #%d" failureId workflowId; IsError = false }
                     else

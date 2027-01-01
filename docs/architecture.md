@@ -40,6 +40,8 @@ A new run replaces changed entries and removes those of deleted files, in one tr
 - For a prompt event, the same command returns the notes that fit the prompt. The OpenCode plugin runs `samay recall` for that.
 - Common secrets are redacted before memories, workflows, failures and audit events are stored.
 - File tools resolve symbolic links first, and refuse paths outside the workspace.
+- The git tool needs git 2.31 or later. It ignores the programs that a repository names in its own settings, such as filters, hooks, external diffs and file watchers, and doesn't look for changes inside submodules or download missing objects. Filters from the user's own git settings still run.
+- `ProjectScope` limits the stores to one project. The MCP server uses it when it is started for one project.
 - Writing files and running shell commands must be turned on.
 - In offline mode, addresses that aren't on this machine are refused.
 

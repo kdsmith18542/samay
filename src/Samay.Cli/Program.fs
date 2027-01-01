@@ -29,7 +29,7 @@ Commands:
   recall     Print the past failures and workflows that fit a prompt: recall <prompt> [--project <dir>]
   hook       Capture and recall for coding agents: hook install|uninstall|status claude|opencode
   doctor     Validate configuration and storage
-  init       Write a default config file
+  init       Write a default config file, unless there is one
   version    Print version
 
 Common options:
@@ -45,6 +45,10 @@ Common options:
                        OpenCode plugin runs (default 'samay')
   --no-recall          Install only the capture hooks for Claude Code
   --plugins-dir <dir>  OpenCode plugin folder (default ~/.config/opencode/plugins)
+
+MCP options:
+  --project <dir>      Serve only the project named after this folder: samay mcp --project .
+  --project-id <id>    Serve only this project (default: all projects)
 
 Ask options:
   --project <dir>      Working directory for the agent (default: current directory)
@@ -167,16 +171,32 @@ let private printResultJson (value: obj) =
 
 // ---------------------------------------------------------------- mcp
 
+/// The project that `samay mcp` is limited to: --project-id, or the name of the --project folder. None means all projects.
+let private mcpProject (p: ParsedArgs) : string option =
+    match flagOpt "--project-id" p, flagOpt "--project" p with
+    | Some id, _ when String.IsNullOrWhiteSpace id -> failwith "--project-id requires a value"
+    | Some id, _ -> Some (id.Trim())
+    | None, Some dir when not (Directory.Exists dir) -> failwithf "Project directory not found: %s" dir
+    | None, Some dir ->
+        let name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath dir))
+        if String.IsNullOrWhiteSpace name then failwithf "%s has no folder name to use as the project. Use --project-id." dir
+        Some name
+    | None, None -> None
+
 let private runMcp (p: ParsedArgs) : Task<int> = task {
     try
+        let project = mcpProject p
         let config = loadConfig p
         let store, _embedder = SamayAgent.createStore config
         let memory = store :> IMemoryStore
         let learning = store :> ILearningStore
         let stats = store :> IStatsStore
-        let tools = McpTools.create memory learning stats
+        let tools =
+            match project with
+            | Some id -> McpTools.createForProject id memory learning stats
+            | None -> McpTools.create memory learning stats
         let server = McpServer(tools, serverName = "samay", serverVersion = "0.1.0")
-        eprintfn "Samay MCP server ready (db=%s, tools=%d)" config.DbPath tools.Length
+        eprintfn "Samay MCP server ready (db=%s, tools=%d, project=%s)" config.DbPath tools.Length (defaultArg project "all")
         do! server.RunStdioAsync()
         return 0
     with ex ->
@@ -933,8 +953,8 @@ let private runInit (p: ParsedArgs) : Task<int> = task {
         match flagOpt "--config" p with
         | Some c -> c
         | None -> Path.Combine(Config.defaultDataDir (), "config.json")
-    Config.save path (Config.defaults ())
-    printfn "Wrote default config to %s" path
+    if Config.trySaveNew path (Config.defaults ()) then printfn "Wrote default config to %s" path
+    else printfn "A config file already exists at %s. It was left unchanged." path
     return 0
 }
 

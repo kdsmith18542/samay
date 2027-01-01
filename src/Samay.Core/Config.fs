@@ -272,3 +272,14 @@ module Config =
         let dir = Path.GetDirectoryName(Path.GetFullPath(path))
         if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
         File.WriteAllText(path, JsonSerializer.Serialize(cfg, jsonOptions))
+
+    /// Write a config file only when none exists. Returns false and changes nothing when there is one.
+    let trySaveNew (path: string) (cfg: SamayConfig) : bool =
+        if File.Exists path then false
+        else
+            let dir = Path.GetDirectoryName(Path.GetFullPath(path))
+            if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
+            use stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write)
+            use writer = new StreamWriter(stream)
+            writer.Write(JsonSerializer.Serialize(cfg, jsonOptions))
+            true
