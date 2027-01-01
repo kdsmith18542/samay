@@ -8,6 +8,7 @@ Run `samay --help` for the list of commands and options.
 | `samay memory add\|search\|recent\|get\|delete` | manage project notes |
 | `samay failures search\|list\|record\|link` | manage failed attempts and link one to its solution |
 | `samay workflows search\|record` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
+| `samay stats` | summarize memories, failures, repeated failures and workflows |
 | `samay hook claude` | handle one Claude Code hook event from stdin |
 | `samay hook install claude` | add the capture hooks to Claude Code's settings file |
 | `samay index` | index a folder |
@@ -25,6 +26,7 @@ Run `samay --help` for the list of commands and options.
 | `--limit N` | the most results to return |
 | `--workflow ID` | the workflow to link in `samay failures link` |
 | `--resolves-failure ID` | the failure that a new workflow solved |
+| `--include-index` | let `memory recent` include indexed files and chunks |
 | `--settings FILE` | the Claude Code settings file for `samay hook install claude` (default `~/.claude/settings.json`) |
 | `--json` | print JSON |
 
@@ -54,6 +56,12 @@ Common API keys, tokens, private keys, authorization headers and `password=...`-
 ## Linking a failure to its solution
 
 `samay failures link <failure-id> --workflow <workflow-id>` links a recorded failure to the workflow that solved it. The workflow must be in the same project. You can also link while recording the workflow with `samay workflows record ... --resolves-failure <failure-id>`. Search and list output, the `failure_search` and `failures_list` tools, and `project_context` show the linked workflow's result.
+
+## Stats and recent memories
+
+`samay stats [--project-id ID] [--json]` prints counts of memories, notes, index entries, failures, linked failures and workflows, plus repeated failures. A failure counts as repeated when its embedding is at least 0.8 similar to an earlier failure in the same project. The MCP `project_stats` tool returns the same numbers.
+
+`samay memory recent` and the MCP `memory_recent` tool leave out indexed files and chunks by default. Pass `--include-index` or `includeIndex: true` to include them.
 
 ## Settings
 

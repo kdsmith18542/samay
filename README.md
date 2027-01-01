@@ -20,14 +20,14 @@ Samay is a command-line tool, `samay`, and a set of F# libraries, both for .NET 
 
 ## Install
 
-You need the [.NET 11 SDK](https://dotnet.microsoft.com/download). Build the package from this repository and install the `samay` command:
+You need the [.NET 11 SDK](https://dotnet.microsoft.com/download) or a self-contained binary from a tagged GitHub release. To build the package from this repository and install the `samay` command:
 
 ```sh
 dotnet pack -c Release -o artifacts/packages
 dotnet tool install --global Samay.Cli --source artifacts/packages
 ```
 
-With only the .NET 10 SDK, [set `SamayTfm` first](docs/development.md#building-and-testing).
+With only the .NET 10 SDK, [set `SamayTfm` first](docs/development.md#building-and-testing). Tagged releases build binaries that don't need the SDK; see [Offline installation](docs/offline.md).
 
 ## Quick start
 
@@ -50,8 +50,8 @@ The client then has these tools:
 | --- | --- |
 | `failure_record`, `failure_search`, `failures_list`, `failure_link` | remember what didn't work, check before trying a fix, and link a failure to the workflow that solved it |
 | `workflow_record`, `workflow_search` | remember what worked, with evidence; `workflow_record` can link the failure it solved |
-| `memory_store`, `memory_search`, `memory_recent`, `memory_get`, `memory_delete` | project notes and decisions |
-| `project_context` | failed attempts, notes and workflows for a task, in one call |
+| `memory_store`, `memory_search`, `memory_recent`, `memory_get`, `memory_delete` | project notes and decisions; `memory_recent` skips index entries unless asked |
+| `project_context`, `project_stats` | failed attempts, notes and workflows for a task, and counts including repeated failures |
 
 To record failed Claude Code shell commands automatically, install the hook:
 

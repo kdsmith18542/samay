@@ -6,8 +6,10 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### New
 
-- An MCP server with twelve tools for failed attempts, workflows and project notes. A workflow counts as verified only when evidence is recorded, and a failure can be linked to the workflow that solved it.
-- The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
+- An MCP server with thirteen tools for failed attempts, workflows, project notes and stats. A workflow counts as verified only when evidence is recorded, a failure can be linked to the workflow that solved it, and `project_stats` counts repeated failures.
+- The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `stats`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
+- `samay memory recent` and `memory_recent` skip indexed files and chunks unless `--include-index` / `includeIndex` is used.
+- A tagged GitHub release workflow builds self-contained .NET 11 binaries for Linux, macOS and Windows on x64 and Arm64, with checksums.
 - `samay hook claude` records failed Claude Code shell commands automatically, and `samay hook install claude` adds it to Claude Code's settings.
 - `samay index` stores the full text of code, Markdown, HTML, SQL and shell files. Indexing again removes deleted files, and saves all changes together.
 - The built-in embedder is now a local neural model: 64-dimension static token embeddings from `potion-base-2M` (Model2Vec), stored in `Samay.Memory` and run offline on the CPU. The hash embedder stays available as a baseline.
