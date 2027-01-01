@@ -121,7 +121,7 @@ let checks () =
 
     let code, out, err = run tempRoot toolPath [ "--help" ] None 30000
     checkExit "samay --help" code out err
-    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "index"; "doctor"; "init" ] do
+    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "index"; "hook"; "doctor"; "init" ] do
         checkContains "samay --help" command out
     ok "samay --help lists the documented commands"
 
@@ -163,6 +163,81 @@ let checks () =
     checkExit "samay memory search" code out err
     checkContains "samay memory search" "Conformance smoke" out
     ok "samay memory add/search round-trips through SQLite"
+
+    // Capture hook, secret redaction and failure -> workflow links.
+    let hookDb = Path.Combine(tempRoot, "hook.db")
+    let hookedCwd = Path.Combine(tempRoot, "hooked-project")
+    Directory.CreateDirectory hookedCwd |> ignore
+    let hookPayload =
+        sprintf """{"session_id":"s1","cwd":%s,"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"npm run build --token=supersecret123"},"error":"Exit code 1\nOPENAI_API_KEY=sk-proj-1234567890abcdefXYZ"}"""
+            (JsonSerializer.Serialize hookedCwd)
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "claude"; "--config"; configPath; "--db"; hookDb ] (Some hookPayload) 60000
+    checkExit "samay hook claude" code out err
+    let code, out, err =
+        run tempRoot toolPath
+            [ "failures"; "list"; "--config"; configPath; "--db"; hookDb; "--project-id"; "hooked-project"; "--json" ]
+            None 60000
+    checkExit "samay failures list after hook" code out err
+    checkContains "captured failure" "npm run build" out
+    checkContains "captured failure" "hooked-project" out
+    for secret in [ "supersecret123"; "sk-proj-1234567890abcdefXYZ" ] do
+        if out.Contains(secret, StringComparison.Ordinal) then
+            fail (sprintf "samay hook claude stored a secret: %s" secret)
+    ok "samay hook claude captures failed commands and redacts secrets"
+
+    let linkDb = Path.Combine(tempRoot, "link.db")
+    let linkCommon = [ "--config"; configPath; "--db"; linkDb; "--project-id"; "linkp" ]
+    let code, out, err =
+        run tempRoot toolPath
+            (["failures"; "record"; "--title"; "Database locked"; "--description"; "Run migration"
+              "--error"; "SQLITE_BUSY"; "--attempt"; "sqlite3 migrate"] @ linkCommon) None 60000
+    checkExit "samay failures record" code out err
+    let code, out, err =
+        run tempRoot toolPath
+            (["workflows"; "record"; "--title"; "Enable busy timeout"; "--description"; "Fix lock"
+              "--plan"; "Set busytimeout"; "--result"; "PRAGMA busy_timeout=5000"; "--evidence"; "tests pass"] @ linkCommon) None 60000
+    checkExit "samay workflows record" code out err
+    let code, out, err =
+        run tempRoot toolPath (["failures"; "link"; "1"; "--workflow"; "1"] @ linkCommon) None 60000
+    checkExit "samay failures link" code out err
+    checkContains "samay failures link" "Linked failure #1 to workflow #1" out
+    let code, out, err =
+        run tempRoot toolPath (["failures"; "search"; "locked"] @ linkCommon) None 60000
+    checkExit "samay failures search after link" code out err
+    checkContains "linked failure search" "Solved by workflow #1" out
+    checkContains "linked failure search" "busy_timeout=5000" out
+    let code, out, err =
+        run tempRoot toolPath
+            (["failures"; "record"; "--title"; "Second failure"; "--description"; "Another lock"
+              "--error"; "SQLITE_BUSY again"; "--attempt"; "sqlite3 migrate"] @ linkCommon) None 60000
+    checkExit "samay failures record second" code out err
+    let code, out, err =
+        run tempRoot toolPath
+            (["workflows"; "record"; "--title"; "Second fix"; "--description"; "Fix second lock"
+              "--plan"; "Use WAL"; "--result"; "PRAGMA journal_mode=WAL"; "--evidence"; "tests pass"
+              "--resolves-failure"; "2"] @ linkCommon) None 60000
+    checkExit "samay workflows record --resolves-failure" code out err
+    checkContains "samay workflows record --resolves-failure" "linked failure #2" out
+    ok "samay failures link and workflow --resolves-failure link a failure to its solution"
+
+    let settingsPath = Path.Combine(tempRoot, "claude-settings.json")
+    File.WriteAllText(settingsPath, """{"theme":"dark"}""")
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "install"; "claude"; "--settings"; settingsPath ] None 30000
+    checkExit "samay hook install claude" code out err
+    let settingsText = File.ReadAllText settingsPath
+    checkContains "hook install" "samay hook claude" settingsText
+    checkContains "hook install" "PostToolUseFailure" settingsText
+    checkContains "hook install" "dark" settingsText
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "install"; "claude"; "--settings"; settingsPath ] None 30000
+    checkExit "samay hook install claude again" code out err
+    checkContains "hook install again" "already installed" out
+    let finalSettings = File.ReadAllText settingsPath
+    let hookCount = (finalSettings.Length - finalSettings.Replace("samay hook claude", "").Length) / "samay hook claude".Length
+    if hookCount <> 2 then fail (sprintf "hook install wrote %d hook commands, expected 2" hookCount)
+    ok "samay hook install claude merges into settings without duplicates"
 
     let docs = Path.Combine(tempRoot, "docs")
     Directory.CreateDirectory docs |> ignore
@@ -248,13 +323,13 @@ let checks () =
     if tools.ValueKind <> JsonValueKind.Array then fail "MCP tools/list did not return an array"
     let names = [ for tool in tools.EnumerateArray() -> propString tool "name" ] |> Set.ofList
     let expectedTools =
-        set [ "failure_record"; "failure_search"; "failures_list"
+        set [ "failure_record"; "failure_search"; "failure_link"; "failures_list"
               "workflow_record"; "workflow_search"
               "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"
               "project_context" ]
     if names <> expectedTools then
         fail (sprintf "MCP tools/list returned %A, expected %A" (names |> Set.toList) (expectedTools |> Set.toList))
-    ok "MCP tools/list exposes the eleven documented tools"
+    ok "MCP tools/list exposes the twelve documented tools"
 
     let toolCallText (id: int) (what: string) =
         let response = byId.[id]

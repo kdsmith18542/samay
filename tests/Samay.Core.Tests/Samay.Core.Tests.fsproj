@@ -13,6 +13,8 @@
     <Compile Include="ProviderTests.fs" />
     <Compile Include="CodeScanTests.fs" />
     <Compile Include="ProjectIndexerTests.fs" />
+    <Compile Include="RedactionTests.fs" />
+    <Compile Include="CaptureTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

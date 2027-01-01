@@ -6,13 +6,16 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### New
 
-- An MCP server with eleven tools for failed attempts, workflows and project notes. A workflow counts as verified only when evidence is recorded.
-- The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
+- An MCP server with twelve tools for failed attempts, workflows and project notes. A workflow counts as verified only when evidence is recorded, and a failure can be linked to the workflow that solved it.
+- The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
+- `samay hook claude` records failed Claude Code shell commands automatically, and `samay hook install claude` adds it to Claude Code's settings.
 - `samay index` stores the full text of code, Markdown, HTML, SQL and shell files. Indexing again removes deleted files, and saves all changes together.
+- A recall benchmark for reworded questions runs in CI to compare embedders.
 - Seven packages for .NET 10 and .NET 11: `Samay.Core`, `Samay.Memory`, `Samay.Providers`, `Samay.Tools`, `Samay.Agent`, `Samay.Mcp` and `Samay.Cli`.
 
 ### Security
 
+- Common API keys, tokens, private keys, authorization headers and credential assignments are redacted before memories, workflows, failures and audit events are stored. Redaction is best-effort.
 - File tools stay inside the workspace, including through symbolic links. File writes and shell commands are off by default.
 - `SAMAY_OFFLINE=true` refuses model and embeddings addresses that aren't on this machine. No telemetry is sent.
 
