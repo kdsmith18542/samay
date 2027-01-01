@@ -99,7 +99,7 @@ module AgentLoop =
         sb.AppendLine("When you can answer without another tool call, reply with plain text and do not include a tool JSON object.") |> ignore
         if not (String.IsNullOrEmpty memoryContext) then
             sb.AppendLine() |> ignore
-            sb.AppendLine("Relevant project memory (use it if useful, do not quote blindly):") |> ignore
+            sb.AppendLine("Relevant project memory (including known failed attempts and workflows; use it if useful, do not quote blindly):") |> ignore
             sb.AppendLine(memoryContext) |> ignore
         sb.ToString()
 
@@ -124,6 +124,7 @@ module AgentLoop =
         Llm: ILLMClient
         Tools: ToolRegistry
         Memory: IMemoryStore option
+        Learning: ILearningStore option
         Audit: IAuditLog option
         Settings: AgentSettings
     }
@@ -164,16 +165,49 @@ module AgentLoop =
         try
             let! memoryContext =
                 task {
-                    match deps.Memory, request.UseMemory with
-                    | Some store, true when not (String.IsNullOrWhiteSpace request.Prompt) ->
-                        try
-                            let! hits =
-                                store.SearchAsync(
-                                    { Query = request.Prompt; ProjectId = Some request.ProjectId; Kind = None; Limit = 5 },
-                                    ct)
-                            return formatMemoryContext deps.Settings.MaxContextChars hits
-                        with _ -> return ""
-                    | _ -> return ""
+                    if not request.UseMemory || String.IsNullOrWhiteSpace request.Prompt then
+                        return ""
+                    else
+                        let mutable hits : MemoryHit list = []
+                        match deps.Memory with
+                        | Some store ->
+                            try
+                                let! found =
+                                    store.SearchAsync(
+                                        { Query = request.Prompt; ProjectId = Some request.ProjectId; Kind = None; Limit = 5 },
+                                        ct)
+                                hits <- found
+                            with _ -> ()
+                        | None -> ()
+                        let mutable failures : FailureRecord list = []
+                        let mutable workflows : WorkflowRecord list = []
+                        let mutable failureSolutions : (FailureRecord * WorkflowRecord option) list = []
+                        match deps.Learning with
+                        | Some learning ->
+                            try
+                                let! found = learning.SearchFailuresAsync(request.Prompt, Some request.ProjectId, 5, ct)
+                                failures <- found
+                            with _ -> ()
+                            try
+                                let! found = learning.SearchWorkflowsAsync(request.Prompt, Some request.ProjectId, 5, ct)
+                                workflows <- found
+                            with _ -> ()
+                            if not failures.IsEmpty then
+                                try
+                                    let! resolved = Formatting.resolveFailureWorkflowsAsync learning failures ct
+                                    failureSolutions <- resolved
+                                with _ ->
+                                    failureSolutions <- failures |> List.map (fun failure -> failure, None)
+                        | None -> ()
+                        if hits.IsEmpty && failures.IsEmpty && workflows.IsEmpty then
+                            return ""
+                        else
+                            let context = Formatting.formatContextWithSolutions hits workflows failureSolutions
+                            let maxChars = if deps.Settings.MaxContextChars > 0 then deps.Settings.MaxContextChars else 12000
+                            if context.Length > maxChars then
+                                return context.Substring(0, maxChars) + "\n..."
+                            else
+                                return context
                 }
             let messages = ResizeArray<ChatMessage>()
             messages.Add({ Role = "system"; Content = buildSystemPrompt deps.Tools.Schemas memoryContext })

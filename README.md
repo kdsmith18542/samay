@@ -8,7 +8,7 @@ A local memory for coding agents that remembers what failed and what was proven 
 
 Samay is an MCP server for Claude Code, OpenCode, Cline and other MCP clients. An agent can look up failed attempts before it tries a fix, and find the steps that worked last time. Everything is stored in one SQLite file on your machine.
 
-- **Failed attempts.** Record what didn't work and why, and search it before trying again.
+- **Failed attempts.** Record what didn't work and why, and search it before trying again. `samay ask` also injects matching failures and workflows into the agent's context automatically.
 - **Automatic capture.** A Claude Code hook records failed shell commands without the agent choosing to.
 - **Secrets redacted.** Common keys, tokens and credential assignments are removed before anything is stored.
 - **Proven workflows.** A workflow counts as verified only when it comes with evidence, such as a test run or a commit. A failure can be linked to the workflow that solved it, and searches show that solution.

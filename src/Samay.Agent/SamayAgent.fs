@@ -43,6 +43,7 @@ type SamayAgent(
             Llm = llm
             Tools = tools
             Memory = Some memory
+            Learning = Some learning
             Audit = Some audit
             Settings = config.Agent
         }

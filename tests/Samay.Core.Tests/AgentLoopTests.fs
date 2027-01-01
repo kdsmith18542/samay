@@ -17,7 +17,7 @@ let private mkTempDir () =
 let private settings = { MaxSteps = 4; MaxContextChars = 4000; UseMemory = false }
 
 let private mkDeps (llm: ILLMClient) (tools: ToolRegistry) (memory: IMemoryStore option) : AgentLoop.AgentLoopDeps =
-    { Llm = llm; Tools = tools; Memory = memory; Audit = None; Settings = settings }
+    { Llm = llm; Tools = tools; Memory = memory; Learning = None; Audit = None; Settings = settings }
 
 let private mkRequest prompt dir maxSteps = {
     ProjectId = "test"
@@ -115,6 +115,52 @@ let ``agent loop injects relevant memory into the system prompt`` () : Task = ta
     let systemPrompt = captured.Value.Messages.Head.Content
     Assert.Contains("Important architecture decision", systemPrompt)
     Assert.Contains("Relevant project memory", systemPrompt)
+}
+
+[<Fact>]
+let ``agent loop injects failed attempts and solved workflows into the system prompt`` () : Task = task {
+    let dir = mkTempDir ()
+    let mutable captured : CompletionRequest option = None
+    let llm = MockLlmClient(responder = fun req ->
+        captured <- Some req
+        "done")
+    let failure : FailureRecord =
+        { Id = 1L
+          ProjectId = "test"
+          Title = "Raise SQLite busy timeout"
+          Description = "Fix locked database"
+          Error = "SQLITE_BUSY: database is locked"
+          Attempt = "PRAGMA busy_timeout=5000"
+          CreatedAt = DateTimeOffset.UtcNow
+          ResolvedByWorkflowId = Some 7L }
+    let workflow : WorkflowRecord =
+        { Id = 7L
+          ProjectId = "test"
+          Title = "Enable WAL"
+          Description = "Fix locked database"
+          Plan = "Set journal_mode=WAL"
+          Result = "Concurrent reads and writes work"
+          Tags = [ "sqlite" ]
+          Verified = true
+          Evidence = "tests pass"
+          CreatedAt = DateTimeOffset.UtcNow }
+    let learning = { new ILearningStore with
+                        member _.RecordWorkflowAsync(record, _) = Task.FromResult record
+                        member _.SearchWorkflowsAsync(_, _, _, _) = Task.FromResult [ workflow ]
+                        member _.GetWorkflowAsync(id, _) = Task.FromResult (if id = workflow.Id then Some workflow else None)
+                        member _.RecordFailureAsync(record, _) = Task.FromResult record
+                        member _.SearchFailuresAsync(_, _, _, _) = Task.FromResult [ failure ]
+                        member _.ListFailuresAsync(_, _, _) = Task.FromResult [ failure ]
+                        member _.GetFailureAsync(_, _) = Task.FromResult (Some failure)
+                        member _.LinkFailureToWorkflowAsync(_, _, _) = Task.FromResult true }
+    let deps = { mkDeps llm ToolRegistry.Empty None with Learning = Some learning }
+    let! result = AgentLoop.runAsync deps (mkRequest "database locked" dir 4) ignore CancellationToken.None
+    Assert.True(result.Succeeded)
+    let systemPrompt = captured.Value.Messages.Head.Content
+    Assert.Contains("Raise SQLite busy timeout", systemPrompt)
+    Assert.Contains("SQLITE_BUSY", systemPrompt)
+    Assert.Contains("Enable WAL", systemPrompt)
+    Assert.Contains("Concurrent reads and writes work", systemPrompt)
 }
 
 [<Fact>]
