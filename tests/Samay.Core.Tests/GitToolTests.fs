@@ -10,7 +10,7 @@ open Samay.Core
 open Samay.Tools
 
 /// Plain git, as a user would run it.
-let private git (dir: string) (arguments: string list) =
+let private gitOutput (dir: string) (arguments: string list) =
     let psi = ProcessStartInfo("git", WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true)
     for a in [ "-c"; "user.name=t"; "-c"; "user.email=t@example.com"; "-c"; "protocol.file.allow=always" ] @ arguments do
         psi.ArgumentList.Add a
@@ -18,8 +18,10 @@ let private git (dir: string) (arguments: string list) =
     let errors = proc.StandardError.ReadToEndAsync()
     let output = proc.StandardOutput.ReadToEnd()
     proc.WaitForExit()
-    errors.Wait()
-    output
+    output, errors.Result
+
+let private git dir arguments = gitOutput dir arguments |> fst
+let private gitWithErrors dir arguments = gitOutput dir arguments |> fun (output, errors) -> output + errors
 
 let private newRepository () =
     let dir = Path.Combine(Path.GetTempPath(), "samay-git-" + Guid.NewGuid().ToString("N"))
@@ -209,4 +211,144 @@ let ``git inspection reports a folder without a repository`` () : Task = task {
     let! result = runTool dir "status"
     Assert.True result.IsError
     Assert.Contains("not a git repository", result.Output)
+}
+
+// ---------------------------------------------------------------- files outside the repository
+
+/// A folder outside the repository, with a text file and a repository whose contents are all marked "OUTSIDE".
+let private outside =
+    lazy (
+        let dir = newRepository ()
+        File.WriteAllText(Path.Combine(dir, "a.txt"), "OUTSIDE file\n")
+        File.WriteAllText(Path.Combine(dir, "lines"), "OUTSIDE first line\nOUTSIDE second line\n")
+        File.WriteAllText(Path.Combine(dir, "names"), "OUTSIDE <t@example.com>\n")
+        git dir [ "add"; "." ] |> ignore
+        git dir [ "commit"; "-qm"; "OUTSIDE commit" ] |> ignore
+        dir)
+
+let private outsideGit (parts: string list) = Path.Combine(Array.ofList (outside.Value :: ".git" :: parts))
+let private slashes (path: string) = path.Replace('\\', '/')
+
+exception private LinksNotAllowed
+
+let private link (path: string) (target: string) =
+    if Directory.Exists path then Directory.Move(path, path + "-unused")
+    try
+        if Directory.Exists target then Directory.CreateSymbolicLink(path, target) |> ignore
+        else File.CreateSymbolicLink(path, target) |> ignore
+    with :? IOException | :? UnauthorizedAccessException when OperatingSystem.IsWindows() -> raise LinksNotAllowed
+
+let private inGit dir (parts: string list) = Path.Combine(Array.ofList (dir :: ".git" :: parts))
+
+/// Repositories that lead to files outside them.
+let private leadingOutside : Map<string, string -> unit> =
+    Map.ofList [
+        "work tree", fun dir -> git dir [ "config"; "core.worktree"; slashes outside.Value ] |> ignore
+        "work tree in worktree settings", fun dir ->
+            git dir [ "config"; "extensions.worktreeConfig"; "true" ] |> ignore
+            git dir [ "config"; "--worktree"; "core.worktree"; slashes outside.Value ] |> ignore
+        "git folder by file", fun dir ->
+            Directory.Move(inGit dir [], dir + "-unused")
+            File.WriteAllText(inGit dir [], "gitdir: " + slashes (outsideGit []) + "\n")
+        "git folder by link", fun dir ->
+            Directory.Move(inGit dir [], dir + "-unused")
+            link (inGit dir []) (outsideGit [])
+        "common folder", fun dir -> File.WriteAllText(inGit dir [ "commondir" ], slashes (outsideGit []) + "\n")
+        "linked objects and references", fun dir ->
+            for name in [ "objects"; "refs" ] do link (inGit dir [ name ]) (outsideGit [ name ])
+        "links through the working files", fun dir ->
+            for name in [ "objects"; "refs" ] do
+                link (Path.Combine(dir, name)) (outsideGit [ name ])
+                link (inGit dir [ name ]) (Path.Combine(dir, name))
+        "borrowed objects", fun dir ->
+            File.WriteAllText(inGit dir [ "objects"; "info"; "alternates" ], slashes (outsideGit [ "objects" ]) + "\n")
+            File.Copy(outsideGit [ "refs"; "heads"; "main" ], inGit dir [ "refs"; "heads"; "main" ], true)
+        "list of borrowed objects", fun dir ->
+            link (inGit dir [ "objects"; "info"; "alternates" ]) (Path.Combine(outside.Value, "lines"))
+        "packed references", fun dir -> link (inGit dir [ "packed-refs" ]) (Path.Combine(outside.Value, "lines"))
+        "shallow list", fun dir -> link (inGit dir [ "shallow" ]) (Path.Combine(outside.Value, "lines"))
+        "author names", fun dir ->
+            git dir [ "config"; "mailmap.file"; slashes (Path.Combine(outside.Value, "names")) ] |> ignore
+    ]
+
+let leadingOutsideNames = leadingOutside |> Map.toSeq |> Seq.map (fst >> Array.singleton<string> >> Array.map box)
+
+[<Theory>]
+[<MemberData(nameof leadingOutsideNames)>]
+let ``git inspection shows only the repository's own files`` (name: string) : Task = task {
+    try
+        let dir = newRepository ()
+        leadingOutside[name] dir
+        // On CI, also check that the repository would have an effect.
+        if Environment.GetEnvironmentVariable "GITHUB_ACTIONS" = "true" then
+            let plain = plainCommands |> List.map (gitWithErrors dir) |> String.concat "\n"
+            Assert.Contains("OUTSIDE", plain)
+        for command in commands do
+            let! result = runTool dir command
+            Assert.DoesNotContain("OUTSIDE", result.Output)
+    with LinksNotAllowed -> ()
+}
+
+[<Fact>]
+let ``git inspection works in worktrees, submodules and their subfolders`` () : Task = task {
+    let main = newRepository ()
+    let linked = main + "-linked"
+    git main [ "worktree"; "add"; "-q"; "-b"; "linked"; linked ] |> ignore
+    let super = newRepository ()
+    let sub = addSubmodule super
+    git sub [ "checkout"; "-q"; "-B"; "main" ] |> ignore
+    for dir, branch in [ main, "main"; linked, "linked"; sub, "main" ] do
+        edit dir
+        let inner = Path.Combine(dir, "inner", "folder")
+        Directory.CreateDirectory inner |> ignore
+        for folder, file in [ dir, "a.txt"; inner, "../../a.txt" ] do
+            let! current = runTool folder "branch"
+            Assert.Equal(branch, current.Output)
+            let! status = runTool folder "status"
+            Assert.EndsWith("\n M " + file, status.Output)
+            let! diff = runTool folder "diff"
+            Assert.Contains("+two", diff.Output)
+            let! log = runTool folder "log"
+            Assert.EndsWith(" first", log.Output)
+            let! show = runTool folder "show"
+            Assert.Contains("a.txt | 1 +", show.Output)
+}
+
+[<Fact>]
+let ``git inspection works with links inside the repository`` () : Task = task {
+    try
+        let dir = newRepository ()
+        Directory.Move(inGit dir [ "refs" ], inGit dir [ "real-refs" ])
+        link (inGit dir [ "refs" ]) (inGit dir [ "real-refs" ])
+        link (Path.Combine(dir, "own")) (Path.Combine(dir, "a.txt"))
+        let alias = dir + "-alias"
+        link alias dir
+        for folder in [ dir; alias ] do
+            let! status = runTool folder "status"
+            Assert.Equal("## main\n?? own", status.Output)
+    with LinksNotAllowed -> ()
+}
+
+[<Fact>]
+let ``git inspection works in a bare repository without showing files`` () : Task = task {
+    let dir = newRepository () + ".git"
+    git (Path.GetTempPath()) [ "clone"; "-q"; "--bare"; dir.Substring(0, dir.Length - 4); dir ] |> ignore
+    let! log = runTool dir "log"
+    Assert.EndsWith(" first", log.Output)
+    let! status = runTool dir "status"
+    Assert.True status.IsError
+    Assert.Contains("no working files", status.Output)
+}
+
+[<Fact>]
+let ``git inspection explains an empty repository`` () : Task = task {
+    let dir = Path.Combine(Path.GetTempPath(), "samay-empty-" + Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory dir |> ignore
+    git dir [ "init"; "-q"; "-b"; "main" ] |> ignore
+    let! status = runTool dir "status"
+    Assert.Equal("## No commits yet on main", status.Output)
+    for command in [ "log"; "show" ] do
+        let! result = runTool dir command
+        Assert.True result.IsError
+        Assert.Equal("This repository has no commits yet.", result.Output)
 }
