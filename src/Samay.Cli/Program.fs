@@ -23,6 +23,7 @@ Commands:
   index      Index a project into the Brain: index [--project <dir>] [--project-id <id>]
   workflows  Recorded workflows: search <query> | record (verified only with --evidence)
   failures   Failed attempts: search <query> | list | record | link <failure-id> --workflow <workflow-id>
+  stats      Summarize memories, failures, repeated failures and workflows
   hook       Claude Code capture hooks: hook claude (reads one hook event from stdin) | hook install claude
   doctor     Validate configuration and storage
   init       Write a default config file
@@ -162,7 +163,8 @@ let private runMcp (p: ParsedArgs) : Task<int> = task {
         let store, _embedder = SamayAgent.createStore config
         let memory = store :> IMemoryStore
         let learning = store :> ILearningStore
-        let tools = McpTools.create memory learning
+        let stats = store :> IStatsStore
+        let tools = McpTools.create memory learning stats
         let server = McpServer(tools, serverName = "samay", serverVersion = "0.1.0")
         eprintfn "Samay MCP server ready (db=%s, tools=%d)" config.DbPath tools.Length
         do! server.RunStdioAsync()
@@ -575,6 +577,32 @@ let private runIndex (p: ParsedArgs) : Task<int> = task {
         return 1
 }
 
+// ---------------------------------------------------------------- stats
+
+let private runStats (p: ParsedArgs) : Task<int> = task {
+    try
+        let config = loadConfig p
+        let store, _embedder = SamayAgent.createStore config
+        let statsStore = store :> IStatsStore
+        let projectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+        let! stats = statsStore.GetProjectStatsAsync(projectId, CancellationToken.None)
+        if hasFlag "--json" p then
+            printResultJson (box stats)
+        else
+            match stats.ProjectId with
+            | Some id -> printfn "Samay stats for project '%s'" id
+            | None -> printfn "Samay stats for all projects"
+            printfn "  memories        : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
+            printfn "  failures        : %d" stats.Failures
+            printfn "  repeated        : %d (%.0f%%)" stats.RepeatedFailures (stats.RepeatRate * 100.0)
+            printfn "  linked failures : %d" stats.LinkedFailures
+            printfn "  workflows       : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
+        return 0
+    with ex ->
+        eprintfn "Error: %s" ex.Message
+        return 1
+}
+
 // ---------------------------------------------------------------- doctor / init
 
 let private runDoctor (p: ParsedArgs) : Task<int> = task {
@@ -637,6 +665,7 @@ let main argv =
                 | "index" -> runIndex p
                 | "workflows" -> runWorkflows p
                 | "failures" -> runFailures p
+                | "stats" -> runStats p
                 | "hook" | "hooks" -> runHook p
                 | "doctor" -> runDoctor p
                 | "init" -> runInit p
