@@ -6,10 +6,11 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### New
 
-- An MCP server with thirteen tools for failed attempts, workflows, project notes and stats. A workflow counts as verified only when evidence is recorded, a failure can be linked to the workflow that solved it, and `project_stats` counts repeated failures.
+- An MCP server with fifteen tools for failed attempts, workflows, project notes and stats. A workflow counts as verified only when evidence is recorded, a failure can be linked to the workflow that solved it, and `project_stats` counts repeated failures.
 - The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `stats`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
 - `samay memory recent` and `memory_recent` skip indexed files and chunks unless `--include-index` / `includeIndex` is used.
 - A tagged GitHub release workflow builds self-contained .NET 11 binaries for Linux, macOS and Windows on x64 and Arm64, with checksums.
+- Added `samay hook status claude`, MCP `failure_get` and `workflow_get`, linking a workflow while recording a failure, and `samay failures delete <id>` / `samay workflows delete <id>`.
 - Stored timestamps are normalized to UTC, so stats `--since` filters compare correctly across time zones.
 - Folder indexing covers additional code and text formats, including Kotlin, Swift, Ruby, PHP, Scala, Lua, Zig, PowerShell, MDX and plain text.
 - `samay failures get <id>` and `samay workflows get <id>` show one record, and `samay doctor --json` prints its report as JSON and respects `--hook-command`.

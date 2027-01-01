@@ -6,13 +6,14 @@ Run `samay --help` for the list of commands and options.
 | --- | --- |
 | `samay mcp` | run the MCP server over stdio |
 | `samay memory add\|search\|recent\|get\|delete` | manage project notes |
-| `samay failures search\|list\|record\|get\|link` | manage failed attempts, view one, and link one to its solution |
-| `samay workflows search\|record\|get` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
+| `samay failures search\|list\|record\|get\|delete\|link` | manage failed attempts, view or delete one, and link one to its solution |
+| `samay workflows search\|record\|get\|delete` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
 | `samay stats` | summarize memories, failures, repeated failures and workflows |
 | `samay backup` | copy the SQLite database to a consistent backup file |
 | `samay hook claude` | handle one Claude Code hook event from stdin |
 | `samay hook install claude` | add the capture hooks to Claude Code's settings file |
 | `samay hook uninstall claude` | remove the capture hooks from Claude Code's settings file |
+| `samay hook status claude` | report whether the capture hooks are installed |
 | `samay index` | index a folder |
 | `samay ask "PROMPT"` | run the agent on a prompt; needs a model server, or `--mock` |
 | `samay doctor` | check the settings, database and Claude hook; add `--json` for JSON output |
@@ -28,6 +29,7 @@ Run `samay --help` for the list of commands and options.
 | `--limit N` | the most results to return |
 | `--workflow ID` | the workflow to link in `samay failures link` |
 | `--resolves-failure ID` | the failure that a new workflow solved |
+| `--resolved-by-workflow ID` | the workflow that already solved a newly recorded failure |
 | `--include-index` | let `memory recent` include indexed files and chunks |
 | `--since WHEN` | stats window: a date like `2027-01-01` or a duration like `24h`, `7d` or `2w` |
 | `--settings FILE` | the Claude Code settings file for `samay hook install claude` (default `~/.claude/settings.json`) |
@@ -51,7 +53,7 @@ At most 500 files are indexed unless `--max-files` is given, and files over 256 
 
 ## Capture hooks
 
-`samay hook install claude` adds the hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing. `samay hook uninstall claude` removes the Samay hook while keeping other settings and hooks.
+`samay hook install claude` adds the hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing. `samay hook uninstall claude` removes the Samay hook while keeping other settings and hooks. `samay hook status claude` exits 0 when both hooks are installed and 1 otherwise.
 
 The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The event's `cwd` folder name is the project id unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
 
@@ -59,7 +61,7 @@ Common API keys, tokens, private keys, authorization headers and `password=...`-
 
 ## Linking a failure to its solution
 
-`samay failures link <failure-id> --workflow <workflow-id>` links a recorded failure to the workflow that solved it. The workflow must be in the same project. You can also link while recording the workflow with `samay workflows record ... --resolves-failure <failure-id>`. Search and list output, the `failure_search` and `failures_list` tools, and `project_context` show the linked workflow's result.
+`samay failures link <failure-id> --workflow <workflow-id>` links a recorded failure to the workflow that solved it. The workflow must be in the same project. You can also link while recording the workflow with `samay workflows record ... --resolves-failure <failure-id>`, or while recording the failure with `samay failures record ... --resolved-by-workflow <workflow-id>`. Search and list output, the `failure_search`, `failure_get` and `failures_list` tools, and `project_context` show the linked workflow's result. `samay failures delete <id>` and `samay workflows delete <id>` delete a record; deleting a workflow clears links from failures that pointed to it.
 
 ## Stats and recent memories
 

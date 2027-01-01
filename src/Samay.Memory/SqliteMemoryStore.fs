@@ -712,6 +712,34 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                 return false
         }
 
+        member _.DeleteWorkflowAsync(id, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use tx = conn.BeginTransaction()
+            use unlink = conn.CreateCommand()
+            unlink.Transaction <- tx
+            unlink.CommandText <- "UPDATE failures SET ResolvedByWorkflowId = NULL WHERE ResolvedByWorkflowId = $id"
+            unlink.Parameters.AddWithValue("$id", id) |> ignore
+            let! _ = unlink.ExecuteNonQueryAsync(ct)
+            use cmd = conn.CreateCommand()
+            cmd.Transaction <- tx
+            cmd.CommandText <- "DELETE FROM workflows WHERE Id = $id"
+            cmd.Parameters.AddWithValue("$id", id) |> ignore
+            let! affected = cmd.ExecuteNonQueryAsync(ct)
+            do! tx.CommitAsync(ct)
+            return affected > 0
+        }
+
+        member _.DeleteFailureAsync(id, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "DELETE FROM failures WHERE Id = $id"
+            cmd.Parameters.AddWithValue("$id", id) |> ignore
+            let! affected = cmd.ExecuteNonQueryAsync(ct)
+            return affected > 0
+        }
+
     // -------------------- IStatsStore --------------------
 
     interface IStatsStore with

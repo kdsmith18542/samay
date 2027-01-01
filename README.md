@@ -48,8 +48,8 @@ The client then has these tools:
 
 | Tools | Use |
 | --- | --- |
-| `failure_record`, `failure_search`, `failures_list`, `failure_link` | remember what didn't work, check before trying a fix, and link a failure to the workflow that solved it |
-| `workflow_record`, `workflow_search` | remember what worked, with evidence; `workflow_record` can link the failure it solved |
+| `failure_record`, `failure_get`, `failure_search`, `failures_list`, `failure_link` | remember what didn't work, fetch or search it, and link a failure to the workflow that solved it |
+| `workflow_record`, `workflow_get`, `workflow_search` | remember what worked, with evidence; `workflow_record` can link the failure it solved |
 | `memory_store`, `memory_search`, `memory_recent`, `memory_get`, `memory_delete` | project notes and decisions; `memory_recent` skips index entries unless asked |
 | `project_context`, `project_stats` | failed attempts, notes and workflows for a task, and counts including repeated failures |
 

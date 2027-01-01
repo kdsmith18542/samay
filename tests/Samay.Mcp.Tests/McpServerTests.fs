@@ -58,7 +58,7 @@ let ``initialize, tools/list and tools/call roundtrip over stdio framing`` () =
         listResp.["result"].["tools"].AsArray()
         |> Seq.map (fun t -> t.["name"].GetValue<string>())
         |> Set.ofSeq
-    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failure_link"; "failures_list"; "project_context"; "project_stats" ] do
+    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_get"; "workflow_search"; "failure_record"; "failure_get"; "failure_search"; "failure_link"; "failures_list"; "project_context"; "project_stats" ] do
         Assert.Contains(expected, toolNames)
 
     let storeResp = findId responses 3
@@ -177,6 +177,29 @@ let ``memory_recent hides index entries unless includeIndex is true`` () =
     let onlyIndex = toolText (findId responses 5)
     Assert.Contains("src/main.fs", onlyIndex)
     Assert.DoesNotContain("Meeting note", onlyIndex)
+
+[<Fact>]
+let ``failure_get and workflow_get return records and failure_record can link a workflow`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workflow_record","arguments":{"projectId":"p1","title":"Enable WAL","description":"Fix lock","plan":"Set WAL","result":"Concurrent reads work","evidence":"tests pass"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Database locked","description":"Run migration","error":"SQLITE_BUSY","attempt":"sqlite3 migrate","resolvedByWorkflowId":1}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"failure_get","arguments":{"id":1}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workflow_get","arguments":{"id":1}}}"""
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"failure_get","arguments":{"id":99}}}"""
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"workflow_get","arguments":{"id":99}}}"""
+            """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Bad link","description":"d","error":"e","attempt":"a","resolvedByWorkflowId":99}}}"""
+        ]
+    Assert.Contains("linked workflow #1", toolText (findId responses 2))
+    let failure = toolText (findId responses 3)
+    Assert.Contains("Database locked", failure)
+    Assert.Contains("Solved by workflow #1", failure)
+    Assert.Contains("Concurrent reads work", failure)
+    Assert.Contains("Enable WAL", toolText (findId responses 4))
+    Assert.True((findId responses 5).["result"].["isError"].GetValue<bool>())
+    Assert.True((findId responses 6).["result"].["isError"].GetValue<bool>())
+    Assert.True((findId responses 7).["result"].["isError"].GetValue<bool>())
 
 [<Fact>]
 let ``project_stats reports failure, repeat and workflow counts`` () =

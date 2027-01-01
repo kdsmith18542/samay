@@ -22,6 +22,11 @@ module McpTools =
         | true, n -> Some n
         | _ -> None
 
+    let private tryInt64 (s: string) =
+        match Int64.TryParse(s.Trim()) with
+        | true, n -> Some n
+        | _ -> None
+
     let private tryFloat (s: string) =
         match Double.TryParse(s.Trim(), Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
         | true, v -> Some v
@@ -226,6 +231,24 @@ module McpTools =
             }
             {
                 Schema = {
+                    Name = "workflow_get"
+                    Description = "Fetch a single workflow by its id."
+                    Parameters = [
+                        p "id" "integer" "Workflow id" true
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "id" args |> Option.bind tryInt64 with
+                    | Some id when id > 0L ->
+                        let! workflow = learning.GetWorkflowAsync(id, ct)
+                        match workflow with
+                        | Some record -> return ok (Formatting.formatWorkflow record)
+                        | None -> return fail (sprintf "Workflow not found: %d" id)
+                    | _ -> return fail "workflow_get requires a positive integer 'id'"
+                }
+            }
+            {
+                Schema = {
                     Name = "workflow_search"
                     Description = "Search recorded workflows and past solutions for similar tasks."
                     Parameters = [
@@ -253,23 +276,54 @@ module McpTools =
                         p "error" "string" "Why it failed" true
                         p "attempt" "string" "The failing attempt/code/command" true
                         p "projectId" "string" "Project identifier (default 'default')" false
+                        p "resolvedByWorkflowId" "integer" "Id of a workflow that already solved this failure" false
                     ]
                 }
                 Handler = fun args ct -> task {
                     match Map.tryFind "title" args, Map.tryFind "description" args, Map.tryFind "error" args, Map.tryFind "attempt" args with
                     | Some title, Some description, Some error, Some attempt when not (String.IsNullOrWhiteSpace title) ->
-                        let f = {
-                            Id = 0L
-                            ProjectId = projectOf args
-                            Title = title
-                            Description = description
-                            Error = error
-                            Attempt = attempt
-                            CreatedAt = DateTimeOffset.UtcNow
-                            ResolvedByWorkflowId = None
-                        }
-                        let! saved = learning.RecordFailureAsync(f, ct)
-                        return ok (sprintf "Recorded failure #%d: %s" saved.Id saved.Title)
+                        let projectId = projectOf args
+                        let resolvedBy =
+                            match Map.tryFind "resolvedByWorkflowId" args with
+                            | Some s when not (String.IsNullOrWhiteSpace s) ->
+                                match tryInt64 s with
+                                | Some id when id > 0L -> Ok (Some id)
+                                | _ -> Error "resolvedByWorkflowId must be a positive integer"
+                            | _ -> Ok None
+                        match resolvedBy with
+                        | Error message -> return fail message
+                        | Ok None ->
+                            let f = {
+                                Id = 0L
+                                ProjectId = projectId
+                                Title = title
+                                Description = description
+                                Error = error
+                                Attempt = attempt
+                                CreatedAt = DateTimeOffset.UtcNow
+                                ResolvedByWorkflowId = None
+                            }
+                            let! saved = learning.RecordFailureAsync(f, ct)
+                            return ok (sprintf "Recorded failure #%d: %s" saved.Id saved.Title)
+                        | Ok (Some workflowId) ->
+                            let! workflow = learning.GetWorkflowAsync(workflowId, ct)
+                            match workflow with
+                            | None -> return fail (sprintf "Workflow not found: %d" workflowId)
+                            | Some record when record.ProjectId <> projectId ->
+                                return fail (sprintf "Workflow #%d belongs to project '%s', not '%s'" workflowId record.ProjectId projectId)
+                            | Some _ ->
+                                let f = {
+                                    Id = 0L
+                                    ProjectId = projectId
+                                    Title = title
+                                    Description = description
+                                    Error = error
+                                    Attempt = attempt
+                                    CreatedAt = DateTimeOffset.UtcNow
+                                    ResolvedByWorkflowId = Some workflowId
+                                }
+                                let! saved = learning.RecordFailureAsync(f, ct)
+                                return ok (sprintf "Recorded failure #%d: %s and linked workflow #%d" saved.Id saved.Title workflowId)
                     | _ -> return fail "failure_record requires 'title', 'description', 'error' and 'attempt'"
                 }
             }
@@ -291,6 +345,29 @@ module McpTools =
                         let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning items ct
                         return ok (if withSolutions.IsEmpty then "No matching failures." else Formatting.formatFailuresWithSolutions withSolutions)
                     | _ -> return fail "failure_search requires 'query'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "failure_get"
+                    Description = "Fetch a single failed attempt by its id, including the workflow that solved it when linked."
+                    Parameters = [
+                        p "id" "integer" "Failure id" true
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "id" args |> Option.bind tryInt64 with
+                    | Some id when id > 0L ->
+                        let! failure = learning.GetFailureAsync(id, ct)
+                        match failure with
+                        | Some record ->
+                            let! workflow =
+                                match record.ResolvedByWorkflowId with
+                                | Some workflowId -> learning.GetWorkflowAsync(workflowId, ct)
+                                | None -> Task.FromResult None
+                            return ok (Formatting.formatFailureWithSolution record workflow)
+                        | None -> return fail (sprintf "Failure not found: %d" id)
+                    | _ -> return fail "failure_get requires a positive integer 'id'"
                 }
             }
             {
