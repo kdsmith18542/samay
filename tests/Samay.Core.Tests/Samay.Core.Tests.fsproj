@@ -11,6 +11,7 @@
     <Compile Include="ConfigTests.fs" />
     <Compile Include="ToolTests.fs" />
     <Compile Include="GitToolTests.fs" />
+    <Compile Include="CommandOutputTests.fs" />
     <Compile Include="ProviderTests.fs" />
     <Compile Include="CodeScanTests.fs" />
     <Compile Include="ProjectIndexerTests.fs" />
