@@ -1,0 +1,137 @@
+# Samay conformance gate for GitLab CI.
+#
+# This file is an include that defines jobs only, not `stages:`: the main `.gitlab-ci.yml` already
+# defines `stages: [build, test, package]`, and the gate jobs use those stages. It also provides a
+# default top-level `workflow:` to avoid duplicate branch and merge request pipelines; if
+# `.gitlab-ci.yml` defines its own `workflow:`, the main file takes precedence.
+#
+# Enable it from `.gitlab-ci.yml`:
+#
+#   include:
+#     - local: .gitlab/ci/gate.yml
+#
+# The image is pinned by manifest-list digest (checked 2026-12-31; .NET SDK 11.0.101 on Ubuntu
+# 26.04). Update the digest when Microsoft ships a new SDK image; `gate:hygiene` fails if the image
+# is unpinned or does not match `TargetFramework` in Directory.Build.props.
+#
+# Samay targets net11.0 only. There is deliberately no .NET 10 job: a .NET 10 SDK cannot build
+# net11.0. See docs/development.md#why-there-is-no-net-10-leg.
+
+# One pipeline per branch or merge request, plus tag pipelines. Jobs without their own rules (the
+# existing jobs in .gitlab-ci.yml) follow these rules too. A workflow in .gitlab-ci.yml overrides
+# this block.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+    - when: never
+
+.gate-base:
+  image: mcr.microsoft.com/dotnet/sdk:11.0@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831
+  interruptible: true
+  variables:
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    DOTNET_NOLOGO: "1"
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    NUGET_PACKAGES: "$CI_PROJECT_DIR/.nuget/packages"
+  cache:
+    key: "nuget-gate-v1"
+    paths:
+      - .nuget/packages/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+    - when: never
+
+# Required repository files, version/changelog consistency, solution project list, tracked
+# artifacts. Does not build or restore the solution.
+gate:hygiene:
+  extends: .gate-base
+  stage: build
+  needs: []
+  script:
+    - bash .gitlab/ci/hygiene.sh
+
+# Whitespace, line-ending and final-newline checks on tracked text files outside legacy/.
+# F# code formatting (Fantomas) is not configured yet; see docs/development.md.
+gate:format:
+  extends: .gate-base
+  stage: build
+  needs: []
+  script:
+    - bash .gitlab/ci/format.sh
+
+gate:build:
+  extends: .gate-base
+  stage: build
+  needs: []
+  script:
+    - dotnet --info
+    - dotnet restore Samay.sln
+    - dotnet build Samay.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
+  artifacts:
+    paths:
+      - src/*/bin/Release/net11.0/
+    expire_in: 1 day
+
+# Builds and tests each test project in this job so no build artifacts have to be passed between
+# containers. TRX files are uploaded as plain artifacts, not under `reports:junit`: GitLab's test
+# report parser expects JUnit XML, not TRX.
+gate:test:
+  extends: .gate-base
+  stage: test
+  needs:
+    - job: gate:build
+      artifacts: false
+  script:
+    - bash .gitlab/ci/run-tests.sh
+  artifacts:
+    when: always
+    paths:
+      - artifacts/test-results/*/gate.trx
+    expire_in: 1 week
+
+# Packs all seven packages, verifies their names, nuspec metadata and contents, and writes
+# SHA256SUMS. Nothing is published to NuGet.
+gate:package:
+  extends: .gate-base
+  stage: package
+  needs:
+    - job: gate:build
+      artifacts: false
+    - job: gate:test
+      artifacts: false
+    - job: gate:hygiene
+      artifacts: false
+    - job: gate:format
+      artifacts: false
+  script:
+    - dotnet pack Samay.sln -c Release -p:ContinuousIntegrationBuild=true -o artifacts/packages
+    - dotnet fsi .gitlab/ci/check-packages.fsx artifacts/packages
+    - cat artifacts/packages/SHA256SUMS
+  artifacts:
+    paths:
+      - artifacts/packages/
+    expire_in: 1 month
+
+# Downloads the packages from gate:package, verifies SHA256SUMS, installs Samay.Cli from that
+# local feed only, and checks the installed tool end to end (CLI + MCP over stdio).
+gate:conformance:
+  extends: .gate-base
+  stage: package
+  needs:
+    - job: gate:package
+      artifacts: true
+  script:
+    - |
+      set -euo pipefail
+      version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' Directory.Build.props | head -n 1 | tr -d '[:space:]')"
+      test -n "$version"
+      (cd artifacts/packages && sha256sum -c SHA256SUMS)
+      rm -rf artifacts/tool
+      dotnet tool install Samay.Cli --version "$version" --source "$PWD/artifacts/packages" --tool-path artifacts/tool --no-http-cache
+      dotnet fsi .gitlab/ci/conformance.fsx artifacts/tool/samay
