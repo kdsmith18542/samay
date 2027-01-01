@@ -11,6 +11,7 @@ Run `samay --help` for the list of commands and options.
 | `samay stats` | summarize memories, failures, repeated failures and workflows |
 | `samay hook claude` | handle one Claude Code hook event from stdin |
 | `samay hook install claude` | add the capture hooks to Claude Code's settings file |
+| `samay hook uninstall claude` | remove the capture hooks from Claude Code's settings file |
 | `samay index` | index a folder |
 | `samay ask "PROMPT"` | run the agent on a prompt; needs a model server, or `--mock` |
 | `samay doctor` | check the settings and the database |
@@ -48,7 +49,7 @@ At most 500 files are indexed unless `--max-files` is given, and files over 256 
 
 ## Capture hooks
 
-`samay hook install claude` adds the hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing.
+`samay hook install claude` adds the hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing. `samay hook uninstall claude` removes the Samay hook while keeping other settings and hooks.
 
 The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The event's `cwd` folder name is the project id unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
 

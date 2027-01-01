@@ -24,7 +24,7 @@ Commands:
   workflows  Recorded workflows: search <query> | record (verified only with --evidence)
   failures   Failed attempts: search <query> | list | record | link <failure-id> --workflow <workflow-id>
   stats      Summarize memories, failures, repeated failures and workflows: stats [--project-id <id>] [--since 7d|2027-01-01]
-  hook       Claude Code capture hooks: hook claude (reads one hook event from stdin) | hook install claude
+  hook       Claude Code capture hooks: hook claude | hook install claude | hook uninstall claude
   doctor     Validate configuration and storage
   init       Write a default config file
   version    Print version
@@ -218,14 +218,31 @@ let private installClaudeHook (p: ParsedArgs) : int =
         eprintfn "Error: %s" message
         1
 
+let private uninstallClaudeHook (p: ParsedArgs) : int =
+    let settingsPath =
+        flagOpt "--settings" p
+        |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
+        |> Path.GetFullPath
+    match ClaudeCodeHooks.uninstallClaudeHook settingsPath "samay hook claude" with
+    | Ok true ->
+        printfn "Removed Claude Code hooks from %s" settingsPath
+        0
+    | Ok false ->
+        printfn "No Claude Code hooks found in %s" settingsPath
+        0
+    | Error message ->
+        eprintfn "Error: %s" message
+        1
+
 let private runHook (p: ParsedArgs) : Task<int> = task {
     let sub = p.Positionals |> List.tryHead |> Option.defaultValue ""
     let rest = if p.Positionals.IsEmpty then [] else p.Positionals.Tail
     match sub, rest with
     | "claude", "install" :: _ | "install", "claude" :: _ -> return installClaudeHook p
+    | "claude", "uninstall" :: _ | "uninstall", "claude" :: _ -> return uninstallClaudeHook p
     | "claude", _ -> return! runHookClaude p
     | _ ->
-        eprintfn "Usage: samay hook claude | samay hook install claude [--settings <path>]"
+        eprintfn "Usage: samay hook claude | samay hook install claude | samay hook uninstall claude [--settings <path>]"
         return 2
 }
 
@@ -622,8 +639,13 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
     try
         let config = loadConfig p
         let store, embedder = SamayAgent.createStore config
-        let memory = store :> IMemoryStore
-        let! recent = memory.RecentAsync(None, 1, CancellationToken.None)
+        let statsStore = store :> IStatsStore
+        let! stats = statsStore.GetProjectStatsAsync(None, None, CancellationToken.None)
+        let settingsPath =
+            flagOpt "--settings" p
+            |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
+            |> Path.GetFullPath
+        let hookInstalled = ClaudeCodeHooks.isClaudeHookInstalled settingsPath "samay hook claude"
         let embeddingDesc =
             match config.Embeddings with
             | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("local", StringComparison.OrdinalIgnoreCase) ->
@@ -635,10 +657,13 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
         printfn "Samay doctor"
         printfn "  data dir   : %s" config.DataDir
         printfn "  database   : %s (ok, reachable)" config.DbPath
-        printfn "  memories   : %s" (if recent.IsEmpty then "0" else "at least 1")
+        printfn "  memories   : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
+        printfn "  failures   : %d (%d repeated, %d linked)" stats.Failures stats.RepeatedFailures stats.LinkedFailures
+        printfn "  workflows  : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
         printfn "  offline    : %b" config.Offline
         printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
         printfn "  embeddings : %s" embeddingDesc
+        printfn "  claude hook: %s (%s)" (if hookInstalled then "installed" else "not installed") settingsPath
         printfn "  tools      : %s" (Samay.Tools.DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell |> List.map (fun t -> t.Schema.Name) |> String.concat ", ")
         return 0
     with ex ->

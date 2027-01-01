@@ -333,6 +333,105 @@ module ClaudeCodeHooks =
             entries.Add(matcher)
             true
 
+    let private removeCommandFromEntries (entries: JsonArray) (command: string) : JsonArray * bool =
+        let kept = JsonArray()
+        let mutable changed = false
+        for entry in entries do
+            match entry with
+            | :? JsonObject as entryObj ->
+                let mutable hooksNode : JsonNode = null
+                if entryObj.TryGetPropertyValue("hooks", &hooksNode) then
+                    match hooksNode with
+                    | :? JsonArray as hooks ->
+                        let keptHooks = JsonArray()
+                        let mutable removed = false
+                        for hook in hooks do
+                            if commandMatches hook command then
+                                removed <- true
+                            else
+                                keptHooks.Add(hook.DeepClone())
+                        if removed then
+                            changed <- true
+                            if keptHooks.Count > 0 then
+                                let clone = entryObj.DeepClone() :?> JsonObject
+                                clone.["hooks"] <- keptHooks
+                                kept.Add(clone)
+                        else
+                            kept.Add(entryObj.DeepClone())
+                    | _ -> kept.Add(entryObj.DeepClone())
+                else
+                    kept.Add(entryObj.DeepClone())
+            | other -> kept.Add(other.DeepClone())
+        kept, changed
+
+    /// Remove the Samay hook from a Claude Code settings file, keeping other settings and hooks.
+    /// Returns Ok true when the file changed, Ok false when nothing matched.
+    let uninstallClaudeHook (settingsPath: string) (command: string) : Result<bool, string> =
+        try
+            if not (File.Exists settingsPath) then Ok false
+            else
+                let text = File.ReadAllText settingsPath
+                if String.IsNullOrWhiteSpace text then Ok false
+                else
+                    match JsonNode.Parse(text) with
+                    | :? JsonObject as root ->
+                        let mutable hooksNode : JsonNode = null
+                        if not (root.TryGetPropertyValue("hooks", &hooksNode)) || isNull hooksNode then Ok false
+                        else
+                            match hooksNode with
+                            | :? JsonObject as hooks ->
+                                let eventNames = [ for kv in hooks -> kv.Key ]
+                                let mutable changed = false
+                                for eventName in eventNames do
+                                    let mutable eventNode : JsonNode = null
+                                    if hooks.TryGetPropertyValue(eventName, &eventNode) && not (isNull eventNode) then
+                                        match eventNode with
+                                        | :? JsonArray as entries ->
+                                            let kept, eventChanged = removeCommandFromEntries entries command
+                                            if eventChanged then
+                                                changed <- true
+                                                if kept.Count = 0 then hooks.Remove(eventName) |> ignore
+                                                else hooks.[eventName] <- kept
+                                        | _ -> ()
+                                if changed then
+                                    if hooks.Count = 0 then root.Remove("hooks") |> ignore
+                                    let dir = Path.GetDirectoryName(Path.GetFullPath settingsPath)
+                                    if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
+                                    let options = JsonSerializerOptions(WriteIndented = true)
+                                    File.WriteAllText(settingsPath, root.ToJsonString(options) + Environment.NewLine)
+                                Ok changed
+                            | _ -> Error "Settings 'hooks' is not a JSON object"
+                    | _ -> Error "Settings file is not a JSON object"
+        with ex ->
+            Error ex.Message
+
+    /// True when both Claude Code capture hooks are present in the settings file.
+    let isClaudeHookInstalled (settingsPath: string) (command: string) : bool =
+        try
+            if not (File.Exists settingsPath) then false
+            else
+                let text = File.ReadAllText settingsPath
+                if String.IsNullOrWhiteSpace text then false
+                else
+                    match JsonNode.Parse(text) with
+                    | :? JsonObject as root ->
+                        let mutable hooksNode : JsonNode = null
+                        if not (root.TryGetPropertyValue("hooks", &hooksNode)) || isNull hooksNode then false
+                        else
+                            match hooksNode with
+                            | :? JsonObject as hooks ->
+                                let eventHasHook eventName =
+                                    let mutable eventNode : JsonNode = null
+                                    if hooks.TryGetPropertyValue(eventName, &eventNode) && not (isNull eventNode) then
+                                        match eventNode with
+                                        | :? JsonArray as entries -> hasHookCommand entries command
+                                        | _ -> false
+                                    else false
+                                eventHasHook "PostToolUse" && eventHasHook "PostToolUseFailure"
+                            | _ -> false
+                    | _ -> false
+        with _ -> false
+
     /// Add the Samay hook to a Claude Code settings file, keeping existing settings and hooks.
     /// Returns Ok true when the file changed, Ok false when the hook was already present.
     let installClaudeHook (settingsPath: string) (command: string) : Result<bool, string> =

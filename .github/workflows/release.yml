@@ -9,8 +9,31 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - name: Check tag matches package version
+        run: |
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1)
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version v${version} in Directory.Build.props" >&2
+            exit 1
+          fi
+      - name: Test
+        run: dotnet test -c Release
+      - name: Pack and check packages
+        run: |
+          dotnet pack -c Release -p:ContinuousIntegrationBuild=true -o artifacts/packages
+          bash tests/package-test.sh artifacts/packages
+
   publish:
     name: publish ${{ matrix.rid }}
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -44,13 +67,6 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 11.0.x
-      - name: Check tag matches package version
-        run: |
-          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1)
-          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match version v${version} in Directory.Build.props" >&2
-            exit 1
-          fi
       - name: Publish self-contained binary
         run: |
           dotnet publish src/Samay.Cli/Samay.Cli.fsproj -c Release -f net11.0 -r ${{ matrix.rid }} \

@@ -107,3 +107,16 @@ let ``installs Claude Code hooks without touching existing settings and is idemp
     | Ok false -> ()
     | other -> failwithf "expected no change on the second install, got %A" other
     Assert.Equal(textAfterFirst, File.ReadAllText path)
+    Assert.True(ClaudeCodeHooks.isClaudeHookInstalled path "samay hook claude")
+    match ClaudeCodeHooks.uninstallClaudeHook path "samay hook claude" with
+    | Ok true -> ()
+    | other -> failwithf "expected the hook to be removed, got %A" other
+    Assert.False(ClaudeCodeHooks.isClaudeHookInstalled path "samay hook claude")
+    let afterRemove = JsonNode.Parse(File.ReadAllText path) :?> JsonObject
+    Assert.Equal("dark", afterRemove.["theme"].GetValue<string>())
+    let remainingHooks = afterRemove.["hooks"] :?> JsonObject
+    Assert.Equal(1, remainingHooks.["PostToolUse"].AsArray().Count)
+    Assert.False(remainingHooks.ContainsKey "PostToolUseFailure")
+    match ClaudeCodeHooks.uninstallClaudeHook path "samay hook claude" with
+    | Ok false -> ()
+    | other -> failwithf "expected no change on the second uninstall, got %A" other
