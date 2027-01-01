@@ -430,6 +430,74 @@ let ``project stats can be limited to a recent time window`` () : Task = task {
     Assert.Equal(1, all.Workflows)
 }
 
+/// A failure as the Claude Code hook records it.
+let private captured (command: string) (error: string) =
+    failure ("Command failed: " + command) "Shell command failed in /home/dev/projects/shop (Claude Code Bash)" error command
+
+[<Fact>]
+let ``a failure in the window that repeats an older one counts as repeated`` () : Task = task {
+    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let learning = store :> ILearningStore
+    let now = DateTimeOffset.UtcNow
+    let record daysAgo = learning.RecordFailureAsync({ failure "Raise SQLite busy timeout" "Fix locked database" "database is locked" "PRAGMA busy_timeout=5000" with CreatedAt = now.AddDays(-daysAgo) }, CancellationToken.None)
+    // The newer one is stored first: age decides, not the order of recording.
+    let! _ = record 1.0
+    let! _ = record 20.0
+    let! recent = (store :> IStatsStore).GetProjectStatsAsync(Some "p1", Some (now.AddDays(-7.0)), CancellationToken.None)
+    Assert.Equal(1, recent.Failures)
+    Assert.Equal(1, recent.RepeatedFailures)
+    let! older = (store :> IStatsStore).GetProjectStatsAsync(Some "p1", None, CancellationToken.None)
+    Assert.Equal(2, older.Failures)
+    Assert.Equal(1, older.RepeatedFailures)
+}
+
+[<Fact>]
+let ``unrelated captured commands are not repeats but the same command is`` () : Task = task {
+    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let learning = store :> ILearningStore
+    let repeats () = task {
+        let! stats = (store :> IStatsStore).GetProjectStatsAsync(Some "p1", None, CancellationToken.None)
+        return stats.RepeatedFailures
+    }
+    for command, error in
+        [ "npm test", "Exit code 1\nFAIL src/login.test.js expected 200 got 401"
+          "npm run lint", "Exit code 1\nsrc/cart.js 12:3 error no-unused-vars"
+          "cargo build", "Exit code 101\nerror[E0382]: borrow of moved value"
+          "ls /nope", "Exit code 2\nNo such file or directory"
+          "git push", "Exit code 1\nrejected non-fast-forward"
+          "python app.py", "Exit code 1\nModuleNotFoundError: No module named flask" ] do
+        let! _ = learning.RecordFailureAsync(captured command error, CancellationToken.None)
+        ()
+    let! unrelated = repeats ()
+    Assert.Equal(0, unrelated)
+    let! _ = learning.RecordFailureAsync(captured "npm test" "Exit code 1\nFAIL src/login.test.js expected 200 got 403", CancellationToken.None)
+    let! again = repeats ()
+    Assert.Equal(1, again)
+}
+
+[<Fact>]
+let ``opening a version 5 database recomputes embeddings of captured failures only`` () : Task = task {
+    let db = mkDbPath ()
+    let openStore () = SqliteMemoryStore(db, LocalEmbeddingClient() :> IEmbeddingClient)
+    let learning = openStore () :> ILearningStore
+    let! _ = learning.RecordFailureAsync(captured "npm test" "FAIL src/login.test.js", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Upgrade React" "Fix hydration" "Text content mismatch" "npm install react@latest", CancellationToken.None)
+    let execute (sql: string) =
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- sql
+        cmd.ExecuteScalar()
+    execute "UPDATE schema_meta SET Value = '5' WHERE Key = 'version'" |> ignore
+    let reopened = openStore ()
+    do! (reopened :> IMemoryStore).InitializeAsync(CancellationToken.None)
+    Assert.Equal(1L, Convert.ToInt64(execute "SELECT COUNT(*) FROM failures WHERE Embedding IS NULL AND Title LIKE 'Command failed: %'"))
+    Assert.Equal(1L, Convert.ToInt64(execute "SELECT COUNT(*) FROM failures WHERE Embedding IS NOT NULL"))
+    let! stats = (reopened :> IStatsStore).GetProjectStatsAsync(Some "p1", None, CancellationToken.None)
+    Assert.Equal(2, stats.Failures)
+    Assert.Equal(0L, Convert.ToInt64(execute "SELECT COUNT(*) FROM failures WHERE Embedding IS NULL"))
+}
+
 [<Fact>]
 let ``concurrent writers wait instead of failing with database locked`` () : Task = task {
     let db = mkDbPath ()
@@ -461,7 +529,7 @@ let ``project stats compare timestamps in UTC`` () : Task = task {
 }
 
 [<Fact>]
-let ``store creates query indexes and records schema version 5`` () : Task = task {
+let ``store creates query indexes and records schema version 6`` () : Task = task {
     let store, db = mkStore ()
     do! (store :> IMemoryStore).InitializeAsync(CancellationToken.None)
     do
@@ -476,7 +544,7 @@ let ``store creates query indexes and records schema version 5`` () : Task = tas
             Assert.Contains(expected, indexes)
         use versionCmd = conn.CreateCommand()
         versionCmd.CommandText <- "SELECT Value FROM schema_meta WHERE Key = 'version'"
-        Assert.Equal("5", Convert.ToString(versionCmd.ExecuteScalar()))
+        Assert.Equal("6", Convert.ToString(versionCmd.ExecuteScalar()))
 }
 
 [<Fact>]

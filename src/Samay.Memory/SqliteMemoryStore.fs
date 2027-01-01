@@ -3,6 +3,7 @@ namespace Samay.Memory
 open System
 open System.IO
 open System.Text.Json
+open System.Text.RegularExpressions
 open System.Threading
 open System.Threading.Tasks
 open Microsoft.Data.Sqlite
@@ -149,8 +150,19 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                         use alter = conn.CreateCommand()
                         alter.CommandText <- "ALTER TABLE failures ADD COLUMN Embedding BLOB"
                         alter.ExecuteNonQuery() |> ignore
+                    // Before v6 the embeddings of captured failures included the hook's fixed wording.
+                    // They are cleared here and computed again when they are next needed.
+                    use readVersion = conn.CreateCommand()
+                    readVersion.CommandText <- "SELECT CAST(Value AS INTEGER) FROM schema_meta WHERE Key = 'version'"
+                    let version = readVersion.ExecuteScalar()
+                    if not (isNull version) && Convert.ToInt64 version < 6L then
+                        use clear = conn.CreateCommand()
+                        clear.CommandText <- "UPDATE failures SET Embedding = NULL WHERE Title LIKE $title AND Description LIKE $description"
+                        clear.Parameters.AddWithValue("$title", CapturedFailure.titlePrefix + "%") |> ignore
+                        clear.Parameters.AddWithValue("$description", CapturedFailure.descriptionPrefix + "%") |> ignore
+                        clear.ExecuteNonQuery() |> ignore
                     use cmd2 = conn.CreateCommand()
-                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '5')"
+                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '6')"
                     cmd2.ExecuteNonQuery() |> ignore
                     initialized <- true)
 
@@ -218,8 +230,15 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
     let workflowEmbeddingText (workflow: WorkflowRecord) =
         String.concat "\n" [ workflow.Title; workflow.Description; workflow.Plan; workflow.Result; String.concat " " workflow.Tags; workflow.Evidence ]
 
+    let exitCodeLine = Regex(@"^\s*Exit code -?\d+[ \t]*\r?$", RegexOptions.IgnoreCase ||| RegexOptions.Multiline)
+
+    /// Text that says what failed. The capture hook's fixed wording is left out, because it would make
+    /// unrelated commands look alike.
     let failureEmbeddingText (failure: FailureRecord) =
-        String.concat "\n" [ failure.Title; failure.Description; failure.Error; failure.Attempt ]
+        if CapturedFailure.isCaptured failure then
+            failure.Attempt + "\n" + exitCodeLine.Replace(failure.Error, "").Trim()
+        else
+            String.concat "\n" [ failure.Title; failure.Description; failure.Error; failure.Attempt ]
 
     let writeMemoryAsync (conn: SqliteConnection) (tx: SqliteTransaction) (stored: MemoryRecord) (embedding: float32 array) (ct: CancellationToken) : Task<unit> = task {
         use cmd = conn.CreateCommand()
@@ -773,12 +792,13 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             let! workflows = count ("SELECT COUNT(*) FROM workflows" + whereWith [])
             let! verifiedWorkflows = count ("SELECT COUNT(*) FROM workflows" + whereWith [ "Verified <> 0"; "Evidence <> ''" ])
 
+            // All failures, also when a window is set: a failure in the window can repeat one from before it.
             let! failureRows = task {
                 use cmd = conn.CreateCommand()
                 cmd.CommandText <-
                     "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId, Embedding FROM failures"
-                    + whereWith []
-                    + " ORDER BY Id ASC"
+                    + (if projectId.IsSome then " WHERE ProjectId = $project" else "")
+                    + " ORDER BY CreatedAt ASC, Id ASC"
                 addParams cmd
                 use! reader = cmd.ExecuteReaderAsync(ct)
                 let rows = ResizeArray<FailureRecord * float32 array>()
@@ -788,21 +808,25 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                     rows.Add(failure, embedding)
                 return List.ofSeq rows
             }
-            let expectedDim = embedder.Dimensions
             let prepared = ResizeArray<FailureRecord * float32 array>()
+            let updates = ResizeArray<int64 * float32 array>()
             for failure, embedding in failureRows do
                 let! vector = task {
-                    if embedding.Length > 0 && embedding.Length = expectedDim then
+                    if embedding.Length > 0 && embedding.Length = embedder.Dimensions then
                         return embedding
                     else
                         return! this.EmbedOneAsync(failureEmbeddingText failure, ct)
                 }
+                if vector.Length > 0 && vector.Length <> embedding.Length then updates.Add(failure.Id, vector)
                 prepared.Add(failure, vector)
+            if updates.Count > 0 then
+                do! persistEmbeddingsAsync conn "failures" (List.ofSeq updates) ct
             let items = prepared.ToArray()
             let mutable repeated = 0
             for i in 1 .. items.Length - 1 do
                 let failure, vector = items.[i]
-                if vector.Length > 0 then
+                let inWindow = since |> Option.forall (fun date -> failure.CreatedAt >= date)
+                if inWindow && vector.Length > 0 then
                     let mutable isRepeat = false
                     let mutable j = 0
                     while not isRepeat && j < i do

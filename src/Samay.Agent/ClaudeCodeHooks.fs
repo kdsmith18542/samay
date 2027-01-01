@@ -199,7 +199,7 @@ module ClaudeCodeHooks =
                     ToolName = toolName
                     Command = if isNull command then "" else command
                     Cwd = cwd
-                    ErrorText = clip 8000 errorText
+                    ErrorText = clip 8000 (SecretRedaction.redact errorText)
                     Failed = failed
                     Interrupted = interrupted
                 }
@@ -238,21 +238,23 @@ module ClaudeCodeHooks =
             |> Option.filter nonBlank
             |> Option.map (fun s -> s.Trim())
             |> Option.defaultValue (projectIdFromCwd parsed.Cwd)
-        let titleLine = firstLine parsed.Command
+        // Redact before shortening: a secret cut in half no longer looks like one.
+        let command = SecretRedaction.redact parsed.Command
+        let titleLine = firstLine command
         let title =
             let snippet = if titleLine.Length > 80 then titleLine.Substring(0, 80) + "..." else titleLine
-            sprintf "Command failed: %s" snippet
+            CapturedFailure.titlePrefix + snippet
         let description =
             match parsed.Cwd with
-            | Some cwd -> sprintf "Shell command failed in %s (Claude Code %s)" cwd parsed.ToolName
-            | None -> sprintf "Shell command failed (Claude Code %s)" parsed.ToolName
+            | Some cwd -> sprintf "%s in %s (Claude Code %s)" CapturedFailure.descriptionPrefix cwd parsed.ToolName
+            | None -> sprintf "%s (Claude Code %s)" CapturedFailure.descriptionPrefix parsed.ToolName
         {
             Id = 0L
             ProjectId = projectId
             Title = title
             Description = description
             Error = parsed.ErrorText
-            Attempt = clip 4000 parsed.Command
+            Attempt = clip 4000 command
             CreatedAt = DateTimeOffset.UtcNow
             ResolvedByWorkflowId = None
         }

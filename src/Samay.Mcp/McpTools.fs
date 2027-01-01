@@ -75,7 +75,12 @@ module McpTools =
                     ]
                 }
                 Handler = fun args ct -> task {
+                    let importance =
+                        match Map.tryFind "importance" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) with
+                        | Some s -> tryFloat s |> Option.defaultValue 0.5
+                        | None -> 0.5
                     match Map.tryFind "title" args, Map.tryFind "content" args with
+                    | _ when not (Double.IsFinite importance) -> return fail "memory_store requires 'importance' to be a number from 0.0 to 1.0"
                     | Some title, Some content when not (String.IsNullOrWhiteSpace title) && not (String.IsNullOrWhiteSpace content) ->
                         let record = {
                             Id = Guid.NewGuid().ToString("N")
@@ -84,7 +89,7 @@ module McpTools =
                             Title = title
                             Content = content
                             Tags = match Map.tryFind "tags" args with Some t -> splitTags t | None -> []
-                            Importance = match Map.tryFind "importance" args with Some s -> (tryFloat s |> Option.defaultValue 0.5) | None -> 0.5
+                            Importance = importance
                             CreatedAt = DateTimeOffset.UtcNow
                         }
                         let! stored = memory.StoreAsync(record, ct)

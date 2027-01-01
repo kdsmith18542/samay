@@ -230,3 +230,44 @@ let ``workflow_record reports whether evidence made it verified`` () =
         ]
     Assert.Contains("(unverified: no evidence given)", toolText (findId responses 1))
     Assert.Contains("(verified)", toolText (findId responses 2))
+
+[<Fact>]
+let ``bad values and malformed requests get an error and the server keeps running`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_stats","arguments":{"since":"99999999999d"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"a","content":"b","importance":"NaN"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"a","content":"b","importance":1e999}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_store","arguments":{"title":"a","content":"x\ud800y"}}}"""
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_store","name":"memory_store"}}"""
+            """{"jsonrpc":"2.0","id":6,"id":7,"method":"ping"}"""
+            """{"jsonrpc":"2.0","id":8,"method":"ping"}"""
+        ]
+    Assert.Equal(7, responses.Length)
+    for id in 1 .. 4 do
+        Assert.True((findId responses id).["result"].["isError"].GetValue<bool>())
+    for index in [ 4; 5 ] do
+        Assert.Equal(-32600, responses.[index].["error"].["code"].GetValue<int>())
+    Assert.NotNull (findId responses 8).["result"]
+
+[<Fact>]
+let ``a tool that throws returns an error result`` () =
+    let tool = {
+        Schema = { Name = "broken"; Description = ""; Parameters = [] }
+        Handler = fun _ _ -> raise (InvalidOperationException "database is locked")
+    }
+    let responses =
+        runSession (McpServer([ tool ])) [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"broken"}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"ping"}"""
+        ]
+    Assert.True(responses.[0].["result"].["isError"].GetValue<bool>())
+    Assert.Equal("broken failed: database is locked", toolText responses.[0])
+    Assert.NotNull (findId responses 2).["result"]
+
+[<Fact>]
+let ``a long session does not use up the stack`` () =
+    let count = 50000
+    let responses = runSession (mkServer ()) [ for id in 1 .. count -> sprintf """{"jsonrpc":"2.0","id":%d,"method":"ping"}""" id ]
+    Assert.Equal(count, responses.Length)
