@@ -86,11 +86,18 @@ module Config =
         | (:? JsonObject as b), (:? JsonObject as o) ->
             let result = b.DeepClone().AsObject()
             for kv in o do
-                let mutable existing : JsonNode = null
-                let hasExisting = result.TryGetPropertyValue(kv.Key, &existing)
-                if hasExisting && not (isNull existing) && not (isNull kv.Value) then
-                    result.[kv.Key] <- mergeNodes existing kv.Value
-                else
+                let existingKey =
+                    result
+                    |> Seq.map (fun property -> property.Key)
+                    |> Seq.tryFind (fun key -> String.Equals(key, kv.Key, StringComparison.OrdinalIgnoreCase))
+                match existingKey with
+                | Some key ->
+                    let mutable existing : JsonNode = null
+                    if result.TryGetPropertyValue(key, &existing) && not (isNull existing) && not (isNull kv.Value) then
+                        result.[key] <- mergeNodes existing kv.Value
+                    else
+                        result.[key] <- (if isNull kv.Value then null else kv.Value.DeepClone())
+                | None ->
                     result.[kv.Key] <- (if isNull kv.Value then null else kv.Value.DeepClone())
             result :> JsonNode
         | _ -> overrideNode.DeepClone()
@@ -166,7 +173,20 @@ module Config =
                     ApiKey = envOpt "SAMAY_EMBEDDINGS_API_KEY"
                     Dimensions = envInt "SAMAY_EMBEDDINGS_DIMENSIONS" 384
                 }
-            | None -> cfg.Embeddings
+            | None ->
+                match envOpt "SAMAY_EMBEDDINGS_KIND" with
+                | Some kind ->
+                    let baseEmb =
+                        cfg.Embeddings
+                        |> Option.defaultValue {
+                            Kind = "local"
+                            BaseUrl = "http://localhost:8080/v1"
+                            Model = "text-embedding-3-small"
+                            ApiKey = None
+                            Dimensions = 384
+                        }
+                    Some { baseEmb with Kind = kind.Trim().ToLowerInvariant() }
+                | None -> cfg.Embeddings
         let tools =
             { AllowWrite = envBool "SAMAY_ALLOW_WRITE" cfg.Tools.AllowWrite
               AllowShell = envBool "SAMAY_ALLOW_SHELL" cfg.Tools.AllowShell }
@@ -201,6 +221,28 @@ module Config =
         if File.Exists(path) then
             try
                 let fileJson = JsonNode.Parse(File.ReadAllText(path))
+                match fileJson with
+                | :? JsonObject as fileObj ->
+                    let embeddingKey =
+                        fileObj
+                        |> Seq.map (fun kv -> kv.Key)
+                        |> Seq.tryFind (fun key -> key.Equals("embeddings", StringComparison.OrdinalIgnoreCase))
+                    match embeddingKey with
+                    | Some key ->
+                        match fileObj.[key] with
+                        | :? JsonObject as embeddingObj ->
+                            let defaults : EmbeddingConfig = {
+                                Kind = "local"
+                                BaseUrl = "http://localhost:8080/v1"
+                                Model = "text-embedding-3-small"
+                                ApiKey = None
+                                Dimensions = 384
+                            }
+                            let defaultsNode = JsonSerializer.SerializeToNode(defaults, jsonOptions)
+                            fileObj.[key] <- mergeNodes defaultsNode (embeddingObj.DeepClone())
+                        | _ -> ()
+                    | None -> ()
+                | _ -> ()
                 let baseJson = JsonSerializer.SerializeToNode(cfg, jsonOptions)
                 let merged = mergeNodes baseJson fileJson
                 cfg <- JsonSerializer.Deserialize<SamayConfig>(merged.ToJsonString(), jsonOptions)

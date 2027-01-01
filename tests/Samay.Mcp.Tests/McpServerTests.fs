@@ -166,6 +166,7 @@ let ``memory_recent hides index entries unless includeIndex is true`` () =
             """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_store","arguments":{"projectId":"p1","kind":"project-index","title":"src/main.fs","content":"module Main"}}}"""
             """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1"}}}"""
             """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1","includeIndex":true}}}"""
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1","kind":"project-index"}}}"""
         ]
     let defaultRecent = toolText (findId responses 3)
     Assert.Contains("Meeting note", defaultRecent)
@@ -173,6 +174,9 @@ let ``memory_recent hides index entries unless includeIndex is true`` () =
     let withIndex = toolText (findId responses 4)
     Assert.Contains("Meeting note", withIndex)
     Assert.Contains("src/main.fs", withIndex)
+    let onlyIndex = toolText (findId responses 5)
+    Assert.Contains("src/main.fs", onlyIndex)
+    Assert.DoesNotContain("Meeting note", onlyIndex)
 
 [<Fact>]
 let ``project_stats reports failure, repeat and workflow counts`` () =

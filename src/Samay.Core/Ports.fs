@@ -36,6 +36,8 @@ type IMemoryStore =
     abstract member RecentAsync: projectId: string option * limit: int * ct: CancellationToken -> Task<MemoryRecord list>
     /// Recent records excluding the given kinds, newest first.
     abstract member RecentExcludingKindsAsync: projectId: string option * excludeKinds: string list * limit: int * ct: CancellationToken -> Task<MemoryRecord list>
+    /// Recent records filtered by an optional kind and excluding other kinds, newest first.
+    abstract member RecentFilteredAsync: projectId: string option * kind: string option * excludeKinds: string list * limit: int * ct: CancellationToken -> Task<MemoryRecord list>
     abstract member DeleteAsync: id: string * ct: CancellationToken -> Task<bool>
     /// Every record of the given kinds in a project.
     abstract member ListByKindAsync: projectId: string * kinds: string list * ct: CancellationToken -> Task<MemoryRecord list>
@@ -62,6 +64,10 @@ type IAuditLog =
 /// Aggregate counts and repeat-failure summary.
 type IStatsStore =
     abstract member GetProjectStatsAsync: projectId: string option * since: DateTimeOffset option * ct: CancellationToken -> Task<ProjectStats>
+
+/// Consistent database backups.
+type IBackupStore =
+    abstract member BackupToAsync: destination: string * ct: CancellationToken -> Task<unit>
 
 /// Execution context handed to a tool at invocation time.
 type ToolContext = {

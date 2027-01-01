@@ -118,16 +118,21 @@ module McpTools =
                     Description = "List the most recently stored memories. Indexed files and chunks are left out unless includeIndex is true."
                     Parameters = [
                         p "projectId" "string" "Restrict to a project" false
+                        p "kind" "string" "Restrict to a memory kind" false
                         p "limit" "integer" "Max results (default 10, max 100)" false
                         p "includeIndex" "boolean" "Include indexed files and chunks (default false)" false
                     ]
                 }
                 Handler = fun args ct -> task {
                     let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                    let kind = Map.tryFind "kind" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) |> Option.map (fun s -> s.Trim())
                     let includeIndex = Map.tryFind "includeIndex" args |> Option.exists isTrue
+                    let limit = limitOf "limit" 10 100 args
                     let! records =
-                        if includeIndex then memory.RecentAsync(projectId, limitOf "limit" 10 100 args, ct)
-                        else memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limitOf "limit" 10 100 args, ct)
+                        match kind with
+                        | Some selected -> memory.RecentFilteredAsync(projectId, Some selected, [], limit, ct)
+                        | None when includeIndex -> memory.RecentAsync(projectId, limit, ct)
+                        | None -> memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limit, ct)
                     if records.IsEmpty then return ok "No memories stored yet."
                     else return ok (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")
                 }

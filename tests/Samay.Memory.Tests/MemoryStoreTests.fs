@@ -62,6 +62,9 @@ let ``recent memories can exclude index entries`` () : Task = task {
     let! notes = memoryStore.RecentExcludingKindsAsync(Some "p1", MemoryKinds.indexKinds, 10, CancellationToken.None)
     Assert.Equal(1, notes.Length)
     Assert.Equal("Meeting note", notes.Head.Title)
+    let! chunks = memoryStore.RecentFilteredAsync(Some "p1", Some "code-chunk", [], 10, CancellationToken.None)
+    Assert.Equal(1, chunks.Length)
+    Assert.Equal("code-chunk", chunks.Head.Kind)
 }
 
 [<Fact>]
@@ -393,6 +396,44 @@ let ``concurrent writers wait instead of failing with database locked`` () : Tas
     let! _ = Task.WhenAll(writes)
     let! all = (first :> ILearningStore).ListFailuresAsync(Some "p1", 100, CancellationToken.None)
     Assert.Equal(20, all.Length)
+}
+
+[<Fact>]
+let ``store creates query indexes and records schema version 5`` () : Task = task {
+    let store, db = mkStore ()
+    do! (store :> IMemoryStore).InitializeAsync(CancellationToken.None)
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- "SELECT name FROM sqlite_master WHERE type = 'index'"
+        use reader = cmd.ExecuteReader()
+        let indexes = ResizeArray<string>()
+        while reader.Read() do indexes.Add(reader.GetString 0)
+        for expected in [ "ix_memories_created"; "ix_failures_project"; "ix_failures_created"; "ix_workflows_project"; "ix_workflows_created" ] do
+            Assert.Contains(expected, indexes)
+        use versionCmd = conn.CreateCommand()
+        versionCmd.CommandText <- "SELECT Value FROM schema_meta WHERE Key = 'version'"
+        Assert.Equal("5", Convert.ToString(versionCmd.ExecuteScalar()))
+}
+
+[<Fact>]
+let ``backup copies the database including recent writes`` () : Task = task {
+    let store, db = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let memoryStore = store :> IMemoryStore
+    let learning = store :> ILearningStore
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "Backup note" "This must be in the backup.", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Backup failure" "d" "e" "a", CancellationToken.None)
+    let backupPath = Path.Combine(Path.GetDirectoryName db, "backup-" + Guid.NewGuid().ToString("N") + ".db")
+    do! (store :> IBackupStore).BackupToAsync(backupPath, CancellationToken.None)
+    let copy = SqliteMemoryStore(backupPath, LocalEmbeddingClient() :> IEmbeddingClient)
+    let! notes = (copy :> IMemoryStore).RecentAsync(Some "p1", 10, CancellationToken.None)
+    Assert.Equal(1, notes.Length)
+    Assert.Equal("Backup note", notes.Head.Title)
+    let! failures = (copy :> ILearningStore).ListFailuresAsync(Some "p1", 10, CancellationToken.None)
+    Assert.Equal(1, failures.Length)
+    let! ex = Assert.ThrowsAsync<InvalidOperationException>(fun () -> (store :> IBackupStore).BackupToAsync(db, CancellationToken.None))
+    Assert.Contains("different", ex.Message)
 }
 
 [<Fact>]
