@@ -55,6 +55,9 @@ type ILearningStore =
     abstract member GetFailureAsync: id: int64 * ct: CancellationToken -> Task<FailureRecord option>
     /// Link a failure to the workflow that solved it. Returns false if either is missing or in different projects.
     abstract member LinkFailureToWorkflowAsync: failureId: int64 * workflowId: int64 * ct: CancellationToken -> Task<bool>
+    /// Delete a workflow and clear links from failures that pointed to it.
+    abstract member DeleteWorkflowAsync: id: int64 * ct: CancellationToken -> Task<bool>
+    abstract member DeleteFailureAsync: id: int64 * ct: CancellationToken -> Task<bool>
 
 /// Append-only audit log used by the agent and tools.
 type IAuditLog =

@@ -352,6 +352,29 @@ let ``failures stored before embeddings existed are still searched by meaning`` 
 }
 
 [<Fact>]
+let ``failures and workflows can be deleted and workflow deletion clears links`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! failure = learning.RecordFailureAsync(failure "To delete" "d" "e" "a", CancellationToken.None)
+    let! savedWorkflow = learning.RecordWorkflowAsync(workflow "tests pass", CancellationToken.None)
+    let! linked = learning.LinkFailureToWorkflowAsync(failure.Id, savedWorkflow.Id, CancellationToken.None)
+    Assert.True(linked)
+    let! deletedWorkflow = learning.DeleteWorkflowAsync(savedWorkflow.Id, CancellationToken.None)
+    Assert.True(deletedWorkflow)
+    let! workflowAfter = learning.GetWorkflowAsync(savedWorkflow.Id, CancellationToken.None)
+    Assert.True(workflowAfter.IsNone)
+    let! failureAfter = learning.GetFailureAsync(failure.Id, CancellationToken.None)
+    Assert.True(failureAfter.IsSome)
+    Assert.Equal(None, failureAfter.Value.ResolvedByWorkflowId)
+    let! deletedFailure = learning.DeleteFailureAsync(failure.Id, CancellationToken.None)
+    Assert.True(deletedFailure)
+    let! failureGone = learning.GetFailureAsync(failure.Id, CancellationToken.None)
+    Assert.True(failureGone.IsNone)
+    let! deletedAgain = learning.DeleteFailureAsync(failure.Id, CancellationToken.None)
+    Assert.False(deletedAgain)
+}
+
+[<Fact>]
 let ``project stats count memories, repeats, links and verified workflows`` () : Task = task {
     let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
     let memoryStore = store :> IMemoryStore

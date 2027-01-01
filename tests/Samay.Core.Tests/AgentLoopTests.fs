@@ -154,7 +154,9 @@ let ``agent loop injects failed attempts and solved workflows into the system pr
                         member _.SearchFailuresAsync(_, _, _, _) = Task.FromResult [ failure ]
                         member _.ListFailuresAsync(_, _, _) = Task.FromResult [ failure ]
                         member _.GetFailureAsync(_, _) = Task.FromResult (Some failure)
-                        member _.LinkFailureToWorkflowAsync(_, _, _) = Task.FromResult true }
+                        member _.LinkFailureToWorkflowAsync(_, _, _) = Task.FromResult true
+                        member _.DeleteWorkflowAsync(_, _) = Task.FromResult true
+                        member _.DeleteFailureAsync(_, _) = Task.FromResult true }
     let deps = { mkDeps llm ToolRegistry.Empty None with Learning = Some learning }
     let! result = AgentLoop.runAsync deps (mkRequest "database locked" dir 4) ignore CancellationToken.None
     Assert.True(result.Succeeded)

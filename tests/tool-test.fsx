@@ -270,6 +270,27 @@ let checks () =
     checkContains "samay stats on backup" "\"failures\": 2" out
     ok "samay backup copies the database consistently"
 
+    let code, out, err =
+        run tempRoot toolPath
+            (["failures"; "record"; "--title"; "Third failure"; "--description"; "d"
+              "--error"; "e"; "--attempt"; "a"; "--resolved-by-workflow"; "1"] @ linkCommon) None 60000
+    checkExit "samay failures record --resolved-by-workflow" code out err
+    checkContains "samay failures record --resolved-by-workflow" "linked workflow #1" out
+    let code, out, err = run tempRoot toolPath (["failures"; "get"; "3"] @ linkCommon) None 60000
+    checkExit "samay failures get linked" code out err
+    checkContains "samay failures get linked" "Solved by workflow #1" out
+    let code, out, err = run tempRoot toolPath (["workflows"; "delete"; "2"] @ linkCommon) None 60000
+    checkExit "samay workflows delete" code out err
+    checkContains "samay workflows delete" "Deleted workflow #2" out
+    let code, out, err = run tempRoot toolPath (["failures"; "get"; "2"] @ linkCommon) None 60000
+    checkExit "samay failures get after workflow delete" code out err
+    if out.Contains("Solved by workflow", StringComparison.Ordinal) then
+        fail "samay workflows delete left a failure link pointing at the deleted workflow"
+    let code, out, err = run tempRoot toolPath (["failures"; "delete"; "3"] @ linkCommon) None 60000
+    checkExit "samay failures delete" code out err
+    checkContains "samay failures delete" "Deleted failure #3" out
+    ok "deleting failures and workflows works"
+
     let settingsPath = Path.Combine(tempRoot, "claude-settings.json")
     File.WriteAllText(settingsPath, """{"theme":"dark"}""")
     let code, out, err =
@@ -287,6 +308,10 @@ let checks () =
     let hookCount = (finalSettings.Length - finalSettings.Replace("samay hook claude", "").Length) / "samay hook claude".Length
     if hookCount <> 2 then fail (sprintf "hook install wrote %d hook commands, expected 2" hookCount)
     let code, out, err =
+        run tempRoot toolPath [ "hook"; "status"; "claude"; "--settings"; settingsPath ] None 30000
+    checkExit "samay hook status installed" code out err
+    checkContains "samay hook status installed" "Claude Code hooks are installed" out
+    let code, out, err =
         run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath ] None 30000
     checkExit "samay hook uninstall claude" code out err
     checkContains "hook uninstall" "Removed Claude Code hooks" out
@@ -298,6 +323,10 @@ let checks () =
         run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath ] None 30000
     checkExit "samay hook uninstall claude again" code out err
     checkContains "hook uninstall again" "No Claude Code hooks found" out
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "status"; "claude"; "--settings"; settingsPath ] None 30000
+    if code <> 1 then fail (sprintf "hook status on missing hooks exited %d, expected 1" code)
+    checkContains "hook status missing" "Claude Code hooks are not installed" out
     let customCommand = "/opt/samay/samay hook claude"
     let code, out, err =
         run tempRoot toolPath [ "hook"; "install"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
@@ -310,6 +339,10 @@ let checks () =
             None 60000
     checkExit "doctor custom hook" code out err
     checkContains "doctor custom hook" "\"hookInstalled\": true" out
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "status"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
+    checkExit "hook status custom command" code out err
+    checkContains "hook status custom command" "Claude Code hooks are installed" out
     let code, out, err =
         run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
     checkExit "samay hook uninstall custom command" code out err
@@ -407,13 +440,13 @@ let checks () =
     if tools.ValueKind <> JsonValueKind.Array then fail "MCP tools/list did not return an array"
     let names = [ for tool in tools.EnumerateArray() -> propString tool "name" ] |> Set.ofList
     let expectedTools =
-        set [ "failure_record"; "failure_search"; "failure_link"; "failures_list"
-              "workflow_record"; "workflow_search"
+        set [ "failure_record"; "failure_get"; "failure_search"; "failure_link"; "failures_list"
+              "workflow_record"; "workflow_get"; "workflow_search"
               "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"
               "project_context"; "project_stats" ]
     if names <> expectedTools then
         fail (sprintf "MCP tools/list returned %A, expected %A" (names |> Set.toList) (expectedTools |> Set.toList))
-    ok "MCP tools/list exposes the thirteen documented tools"
+    ok "MCP tools/list exposes the fifteen documented tools"
 
     let toolCallText (id: int) (what: string) =
         let response = byId.[id]
