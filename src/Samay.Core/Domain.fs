@@ -160,6 +160,17 @@ type AgentRunResult = {
     Duration: TimeSpan
 }
 
+/// The fixed wording of failures recorded by the capture hook.
+module CapturedFailure =
+
+    let titlePrefix = "Command failed: "
+    let descriptionPrefix = "Shell command failed"
+
+    /// True when the title and description were written by the capture hook.
+    let isCaptured (failure: FailureRecord) =
+        failure.Title.StartsWith(titlePrefix, StringComparison.Ordinal)
+        && failure.Description.StartsWith(descriptionPrefix, StringComparison.Ordinal)
+
 /// Parsing helpers for stats date filters.
 module StatsWindow =
 
@@ -182,7 +193,10 @@ module StatsWindow =
             | Some fromAmount when lower.Length > 1 ->
                 let numberText = lower.Substring(0, lower.Length - 1)
                 match Double.TryParse(numberText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
-                | true, value when value > 0.0 -> Ok (now - fromAmount value)
+                | true, value when value > 0.0 ->
+                    // Durations that reach past the earliest date are invalid rather than an error.
+                    try Ok (now - fromAmount value)
+                    with :? OverflowException | :? ArgumentException -> invalid ()
                 | _ -> invalid ()
             | _ ->
                 match DateTimeOffset.TryParse(trimmed, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.AssumeUniversal ||| Globalization.DateTimeStyles.AdjustToUniversal) with

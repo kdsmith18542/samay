@@ -49,6 +49,26 @@ let ``uses the explicit project id and redacts secrets before storing`` () : Tas
 }
 
 [<Fact>]
+let ``redacts before shortening the title, command and error`` () : Task = task {
+    let learning = mkLearning ()
+    let token = "ghp_" + String('Z', 36)
+    let json = JsonObject()
+    json.["cwd"] <- JsonValue.Create "/work/repo"
+    json.["hook_event_name"] <- JsonValue.Create "PostToolUseFailure"
+    json.["tool_name"] <- JsonValue.Create "Bash"
+    let input = JsonObject()
+    input.["command"] <- JsonValue.Create("echo " + String('x', 53) + " " + token + String('\n', 3882) + token)
+    json.["tool_input"] <- input
+    json.["error"] <- JsonValue.Create(String('y', 7980) + " " + token)
+    let! result = capture learning None (json.ToJsonString())
+    match result with
+    | Ok (Some saved) ->
+        for text in [ saved.Title; saved.Attempt; saved.Error ] do
+            Assert.DoesNotContain("ZZZZ", text)
+    | other -> failwithf "expected a recorded failure, got %A" other
+}
+
+[<Fact>]
 let ``reads nonzero exit codes from PostToolUse responses`` () : Task = task {
     let learning = mkLearning ()
     let failed =

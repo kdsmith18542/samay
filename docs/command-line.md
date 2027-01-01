@@ -57,7 +57,13 @@ At most 500 files are indexed unless `--max-files` is given, and files over 256 
 
 The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The event's `cwd` folder name is the project id unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
 
-Common API keys, tokens, private keys, authorization headers and `password=...`-style assignments are replaced with `[REDACTED]` before any memory, workflow, failure or audit event is stored.
+Common secrets are replaced with `[REDACTED]` before any memory, workflow, failure or audit event is stored:
+
+- API keys, tokens, private keys, webhook addresses, and authorization and cookie headers
+- assignments such as `password=...`, `PGPASSWORD=...`, `DB_PASS=...` and `dbPassword: ...`, also in JSON
+- passwords in URLs, and in options such as `--password ...`, `--token ...`, `curl -u user:...`, `mysql -p...`, `sshpass -p ...`, `docker login -p ...` and `redis-cli -a ...`
+
+Redaction is best-effort: a password in a form that isn't listed can still be stored. Entries stored by an earlier version aren't changed.
 
 ## Linking a failure to its solution
 
@@ -65,7 +71,7 @@ Common API keys, tokens, private keys, authorization headers and `password=...`-
 
 ## Stats and recent memories
 
-`samay stats [--project-id ID] [--since WHEN] [--json]` prints counts of memories, notes, index entries, failures, linked failures and workflows, plus repeated failures. A failure counts as repeated when its embedding is at least 0.8 similar to an earlier failure in the same project. The MCP `project_stats` tool returns the same numbers and also accepts `since`.
+`samay stats [--project-id ID] [--since WHEN] [--json]` prints counts of memories, notes, index entries, failures, linked failures and workflows, plus repeated failures. A failure counts as repeated when its embedding is at least 0.8 similar to an earlier failure in the same project. With `--since`, only failures in the window are counted, but each is compared with all earlier ones. Failures recorded by the capture hook are compared by their command and error output. The MCP `project_stats` tool returns the same numbers and also accepts `since`.
 
 `samay memory recent` and the MCP `memory_recent` tool leave out indexed files and chunks by default. Pass `--include-index` or `includeIndex: true` to include them, or `--kind` / `kind` to show one memory kind.
 

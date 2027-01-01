@@ -12,7 +12,7 @@ Samay exists to stop a coding agent from repeating a fix that already failed. Th
 
 ## Counting repeats
 
-- With Samay, a failure counts as repeated when its embedding has at least 0.8 cosine similarity to an earlier failure in the same project. `samay stats` and the MCP `project_stats` tool report this as `repeatedFailures` and `repeatRate`.
+- With Samay, a failure counts as repeated when its embedding has at least 0.8 cosine similarity to an earlier failure in the same project, including failures from before the `--since` window. Failures recorded by the capture hook are compared by their command and error output. `samay stats` and the MCP `project_stats` tool report this as `repeatedFailures` and `repeatRate`.
 - In the baseline, use the same definition from session logs: a failed command or approach that was tried again after failing earlier in the same project.
 - Compare repeat rates rather than raw totals, because the amount of work changes from week to week.
 

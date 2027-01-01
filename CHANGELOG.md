@@ -33,8 +33,15 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 - A recall benchmark for reworded questions runs in CI to compare embedders.
 - Seven packages for .NET 10 and .NET 11: `Samay.Core`, `Samay.Memory`, `Samay.Providers`, `Samay.Tools`, `Samay.Agent`, `Samay.Mcp` and `Samay.Cli`.
 
+### Fixed
+
+- Stats with `--since` / `since` count a failure as repeated when it matches one from before the window.
+- Failures recorded by the capture hook are compared by their command and error output, so unrelated commands no longer count as repeats. Existing databases are updated when they are opened, and their repeat counts can change.
+- The MCP server answers bad values, malformed requests and failed tool calls with an error instead of stopping, and long sessions no longer overflow the stack.
+
 ### Security
 
+- Redaction also covers names such as `PGPASSWORD`, `DB_PASS` and `dbPassword`, passwords in command-line options and `curl -u`, cookies, escaped JSON, more service tokens and webhook addresses. The capture hook redacts before it shortens text.
 - Common API keys, tokens, private keys, authorization headers and credential assignments are redacted before memories, workflows, failures and audit events are stored. Redaction is best-effort.
 - File tools stay inside the workspace, including through symbolic links. File writes and shell commands are off by default.
 - `SAMAY_OFFLINE=true` refuses model and embeddings addresses that aren't on this machine. No telemetry is sent.

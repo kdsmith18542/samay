@@ -13,7 +13,7 @@ Every library depends only on `Samay.Core`, which knows nothing about SQLite or 
 
 ## Data
 
-The tables are `memories`, `workflows`, `failures` and `audit_events`. Older databases are upgraded when they are opened. A workflow is stored as verified only if it has evidence. A failure can store the id of the workflow that solved it. Project stats compare failure embeddings with earlier failures in the same project to count repeats.
+The tables are `memories`, `workflows`, `failures` and `audit_events`. Older databases are upgraded when they are opened. A workflow is stored as verified only if it has evidence. A failure can store the id of the workflow that solved it. Project stats compare failure embeddings with all earlier failures in the same project to count repeats. The embedding of a failure from the capture hook covers its command and error output, not the hook's fixed wording.
 
 ## Search
 
