@@ -214,8 +214,9 @@ module ClaudeCodeHooks =
         let normalized = name.Trim().ToLowerInvariant()
         normalized = "" || shellTools.Contains normalized
 
-    let private projectIdFromCwd (cwd: string option) =
-        match cwd with
+    /// The project id for a folder: its name, or "default" when it has none.
+    let projectIdFromFolder (folder: string option) : string =
+        match folder with
         | None -> "default"
         | Some path ->
             let trimmed = path.Trim().TrimEnd('/', '\\')
@@ -232,12 +233,12 @@ module ClaudeCodeHooks =
             |> Option.defaultValue s
             |> fun line -> line.Trim()
 
-    let private buildFailure (projectIdOverride: string option) (parsed: ParsedHook) : FailureRecord =
+    let private buildFailure (projectIdOverride: string option) (projectDir: string option) (parsed: ParsedHook) : FailureRecord =
         let projectId =
             projectIdOverride
             |> Option.filter nonBlank
             |> Option.map (fun s -> s.Trim())
-            |> Option.defaultValue (projectIdFromCwd parsed.Cwd)
+            |> Option.defaultWith (fun () -> projectIdFromFolder (projectDir |> Option.filter nonBlank |> Option.orElse parsed.Cwd))
         // Redact before shortening: a secret cut in half no longer looks like one.
         let command = SecretRedaction.redact parsed.Command
         let titleLine = firstLine command
@@ -260,8 +261,9 @@ module ClaudeCodeHooks =
         }
 
     /// Parse one Claude Code hook payload and record it when it is a failed shell command.
+    /// `projectDir` is the folder the session started in. It names the project, because a command can run in a subfolder.
     /// Returns Ok None for successful commands, other tools and interrupted commands.
-    let captureAsync (learning: ILearningStore) (projectIdOverride: string option) (json: string) (ct: CancellationToken) : Task<Result<FailureRecord option, string>> = task {
+    let captureAsync (learning: ILearningStore) (projectIdOverride: string option) (projectDir: string option) (json: string) (ct: CancellationToken) : Task<Result<FailureRecord option, string>> = task {
         match parseHookInput json with
         | Error message -> return Error message
         | Ok parsed ->
@@ -271,11 +273,24 @@ module ClaudeCodeHooks =
             elif String.IsNullOrWhiteSpace parsed.Command then return Ok None
             else
                 try
-                    let! saved = learning.RecordFailureAsync(buildFailure projectIdOverride parsed, ct)
+                    let! saved = learning.RecordFailureAsync(buildFailure projectIdOverride projectDir parsed, ct)
                     return Ok (Some saved)
                 with ex ->
                     return Error ex.Message
     }
+
+    /// The prompt and folder of a UserPromptSubmit event, or None for every other event.
+    let tryReadPrompt (json: string) : (string * string option) option =
+        try
+            match JsonNode.Parse json with
+            | :? JsonObject as o ->
+                let eventName = tryProp o [ "hook_event_name"; "hookEventName" ] |> asString |> Option.defaultValue ""
+                if normalizeName eventName <> "userpromptsubmit" then None
+                else
+                    Some (tryProp o [ "prompt" ] |> asString |> Option.defaultValue "",
+                          tryProp o [ "cwd" ] |> asString |> Option.filter nonBlank)
+            | _ -> None
+        with _ -> None
 
     /// Default Claude Code user settings file.
     let defaultSettingsPath () : string =
@@ -311,7 +326,7 @@ module ClaudeCodeHooks =
                 else false
             | _ -> false)
 
-    let private ensureEventHook (hooks: JsonObject) (eventName: string) (command: string) : bool =
+    let private ensureEventHook (hooks: JsonObject) (eventName: string) (matcherName: string option) (timeoutSeconds: int option) (command: string) : bool =
         let mutable existing : JsonNode = null
         let entries =
             if hooks.TryGetPropertyValue(eventName, &existing) && not (isNull existing) then
@@ -327,10 +342,11 @@ module ClaudeCodeHooks =
             let hook = JsonObject()
             hook.["type"] <- JsonValue.Create("command")
             hook.["command"] <- JsonValue.Create(command)
+            timeoutSeconds |> Option.iter (fun seconds -> hook.["timeout"] <- JsonValue.Create(seconds))
             let hookList = JsonArray()
             hookList.Add(hook)
             let matcher = JsonObject()
-            matcher.["matcher"] <- JsonValue.Create("Bash")
+            matcherName |> Option.iter (fun name -> matcher.["matcher"] <- JsonValue.Create(name))
             matcher.["hooks"] <- hookList
             entries.Add(matcher)
             true
@@ -407,8 +423,7 @@ module ClaudeCodeHooks =
         with ex ->
             Error ex.Message
 
-    /// True when both Claude Code capture hooks are present in the settings file.
-    let isClaudeHookInstalled (settingsPath: string) (command: string) : bool =
+    let private hasEventHooks (eventNames: string list) (settingsPath: string) (command: string) : bool =
         try
             if not (File.Exists settingsPath) then false
             else
@@ -429,14 +444,23 @@ module ClaudeCodeHooks =
                                         | :? JsonArray as entries -> hasHookCommand entries command
                                         | _ -> false
                                     else false
-                                eventHasHook "PostToolUse" && eventHasHook "PostToolUseFailure"
+                                eventNames |> List.forall eventHasHook
                             | _ -> false
                     | _ -> false
         with _ -> false
 
-    /// Add the Samay hook to a Claude Code settings file, keeping existing settings and hooks.
-    /// Returns Ok true when the file changed, Ok false when the hook was already present.
-    let installClaudeHook (settingsPath: string) (command: string) : Result<bool, string> =
+    /// True when both Claude Code capture hooks are present in the settings file.
+    let isClaudeHookInstalled (settingsPath: string) (command: string) : bool =
+        hasEventHooks [ "PostToolUse"; "PostToolUseFailure" ] settingsPath command
+
+    /// True when the hook that adds past notes to prompts is present in the settings file.
+    let isClaudeRecallInstalled (settingsPath: string) (command: string) : bool =
+        hasEventHooks [ "UserPromptSubmit" ] settingsPath command
+
+    /// Add the Samay hook to a Claude Code settings file, keeping existing settings and hooks. Without recall, only
+    /// the capture hooks are added, and a recall hook from an earlier install is removed.
+    /// Returns Ok true when the file changed, Ok false when everything was already in place.
+    let installClaudeHook (settingsPath: string) (command: string) (recall: bool) : Result<bool, string> =
         try
             let root =
                 if File.Exists settingsPath then
@@ -457,9 +481,23 @@ module ClaudeCodeHooks =
                     let o = JsonObject()
                     root.["hooks"] <- o
                     o
-            let addedPostToolUse = ensureEventHook hooksNode "PostToolUse" command
-            let addedPostToolUseFailure = ensureEventHook hooksNode "PostToolUseFailure" command
-            let changed = addedPostToolUse || addedPostToolUseFailure
+            let addedPostToolUse = ensureEventHook hooksNode "PostToolUse" (Some "Bash") None command
+            let addedPostToolUseFailure = ensureEventHook hooksNode "PostToolUseFailure" (Some "Bash") None command
+            let changedRecall =
+                if recall then ensureEventHook hooksNode "UserPromptSubmit" None (Some 5) command
+                else
+                    let mutable existing : JsonNode = null
+                    if hooksNode.TryGetPropertyValue("UserPromptSubmit", &existing) then
+                        match existing with
+                        | :? JsonArray as entries ->
+                            let kept, removed = removeCommandFromEntries entries command
+                            if removed then
+                                if kept.Count = 0 then hooksNode.Remove("UserPromptSubmit") |> ignore
+                                else hooksNode.["UserPromptSubmit"] <- kept
+                            removed
+                        | _ -> false
+                    else false
+            let changed = addedPostToolUse || addedPostToolUseFailure || changedRecall
             if changed then
                 let dir = Path.GetDirectoryName(Path.GetFullPath settingsPath)
                 if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore

@@ -6,6 +6,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### New
 
+- Automatic recall: each prompt in Claude Code and OpenCode 2 gets the past failures and workflows of the project that fit it, at most three notes and 1,500 characters. `samay hook install claude` adds it next to the capture hooks (`--no-recall` leaves it out), `samay hook install opencode` installs an OpenCode plugin, `samay recall` shows what a prompt would get, and `SAMAY_RECALL=false` turns it off. Run `samay hook install claude` again to add it to an existing installation.
 - An MCP server with fifteen tools for failed attempts, workflows, project notes and stats. A workflow counts as verified only when evidence is recorded, a failure can be linked to the workflow that solved it, and `project_stats` counts repeated failures.
 - The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `stats`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
 - `samay memory recent` and `memory_recent` skip indexed files and chunks unless `--include-index` / `includeIndex` is used.
@@ -35,6 +36,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Fixed
 
+- The capture hook stores a command that failed in a subfolder under the project Claude Code was started in, not under the subfolder's name. Failures already stored keep their project.
 - Stats with `--since` / `since` count a failure as repeated when it matches one from before the window.
 - Failures recorded by the capture hook are compared by their command and error output, so unrelated commands no longer count as repeats. Existing databases are updated when they are opened, and their repeat counts can change.
 - The MCP server answers bad values, malformed requests and failed tool calls with an error instead of stopping, and long sessions no longer overflow the stack.

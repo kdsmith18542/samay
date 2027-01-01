@@ -16,6 +16,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
     let connString =
         SqliteConnectionStringBuilder(DataSource = dbPath, Cache = SqliteCacheMode.Shared).ToString()
 
+    let schemaVersion = 6
+
     let mutable initialized = false
     let initLock = obj()
 
@@ -162,7 +164,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                         clear.Parameters.AddWithValue("$description", CapturedFailure.descriptionPrefix + "%") |> ignore
                         clear.ExecuteNonQuery() |> ignore
                     use cmd2 = conn.CreateCommand()
-                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '6')"
+                    cmd2.CommandText <- sprintf "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '%d')" schemaVersion
                     cmd2.ExecuteNonQuery() |> ignore
                     initialized <- true)
 
@@ -283,6 +285,54 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                        | v :: _ -> v
                        | [] -> [||]
             with _ -> return [||]
+    }
+
+    /// The newest failures and workflows of one project, for recall. Reads only: a missing database stays missing,
+    /// and a busy one is waited for only briefly.
+    member _.ReadForRecallAsync(projectId: string, limit: int, ct: CancellationToken) : Task<RecallSource<FailureRecord> list * RecallSource<WorkflowRecord> list> = task {
+        if not (File.Exists dbPath) then return [], []
+        else
+            let readOnly = SqliteConnectionStringBuilder(DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly).ToString()
+            let connect () =
+                let conn = new SqliteConnection(readOnly)
+                conn.Open()
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <- "PRAGMA busy_timeout=500;"
+                cmd.ExecuteNonQuery() |> ignore
+                conn
+            let isCurrent =
+                use conn = connect ()
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <- "SELECT Value FROM schema_meta WHERE Key = 'version'"
+                match cmd.ExecuteScalar() with
+                | :? string as version ->
+                    match Int32.TryParse version with
+                    | true, n -> n >= schemaVersion
+                    | _ -> false
+                | _ -> false
+            // A database from an older version is upgraded once, as by every other command.
+            if not isCurrent then ensureInitialized ()
+            let comparable = embedder :? LocalEmbeddingClient
+            use conn = connect ()
+            let read (columns: string) (table: string) (embeddingColumn: int) (readRecord: SqliteDataReader -> 'T) (textOf: 'T -> string) : Task<RecallSource<'T> list> = task {
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <- sprintf "SELECT %s, Embedding FROM %s WHERE ProjectId = $project ORDER BY Id DESC LIMIT $limit" columns table
+                cmd.Parameters.AddWithValue("$project", projectId) |> ignore
+                cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+                use! reader = cmd.ExecuteReaderAsync(ct)
+                let rows = ResizeArray<RecallSource<'T>>()
+                while reader.Read() do
+                    ct.ThrowIfCancellationRequested()
+                    let record = readRecord reader
+                    let vector =
+                        if comparable && not (reader.IsDBNull embeddingColumn) then decodeEmbedding (reader.GetFieldValue<byte[]> embeddingColumn)
+                        else [||]
+                    rows.Add { Record = record; Text = textOf record; Vector = vector }
+                return List.ofSeq rows
+            }
+            let! failures = read "Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId" "failures" 8 readFailure failureEmbeddingText
+            let! workflows = read "Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt, Evidence" "workflows" 10 readWorkflow workflowEmbeddingText
+            return failures, workflows
     }
 
     member _.DbPath = dbPath

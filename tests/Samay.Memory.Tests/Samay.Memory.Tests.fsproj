@@ -9,6 +9,7 @@
     <Compile Include="MemoryStoreTests.fs" />
     <Compile Include="LocalEmbeddingTests.fs" />
     <Compile Include="RecallBenchmarkTests.fs" />
+    <Compile Include="RecallTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

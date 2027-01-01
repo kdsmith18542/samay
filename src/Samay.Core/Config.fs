@@ -39,6 +39,14 @@ type ToolPolicy = {
     AllowShell: bool
 }
 
+/// What is added to prompts automatically by the Claude Code hook and the OpenCode plugin.
+[<CLIMutable>]
+type RecallSettings = {
+    Enabled: bool
+    /// The most characters added to one prompt.
+    MaxChars: int
+}
+
 [<CLIMutable>]
 type SamayConfig = {
     DataDir: string
@@ -48,6 +56,7 @@ type SamayConfig = {
     Embeddings: EmbeddingConfig option
     Agent: AgentSettings
     Tools: ToolPolicy
+    Recall: RecallSettings
 }
 
 /// Configuration loading and environment overrides.
@@ -79,6 +88,7 @@ module Config =
             Embeddings = None
             Agent = { MaxSteps = 8; MaxContextChars = 12000; UseMemory = true }
             Tools = { AllowWrite = false; AllowShell = false }
+            Recall = { Enabled = true; MaxChars = 1500 }
         }
 
     let rec private mergeNodes (baseNode: JsonNode) (overrideNode: JsonNode) : JsonNode =
@@ -195,6 +205,9 @@ module Config =
                 MaxSteps = envInt "SAMAY_MAX_STEPS" cfg.Agent.MaxSteps
                 MaxContextChars = envInt "SAMAY_MAX_CONTEXT_CHARS" cfg.Agent.MaxContextChars
                 UseMemory = envBool "SAMAY_USE_MEMORY" cfg.Agent.UseMemory }
+        let recall =
+            { Enabled = envBool "SAMAY_RECALL" cfg.Recall.Enabled
+              MaxChars = envInt "SAMAY_RECALL_MAX_CHARS" cfg.Recall.MaxChars }
         let dataDir = envOr "SAMAY_DATA_DIR" cfg.DataDir
         let dbPath = envOr "SAMAY_DB_PATH" cfg.DbPath
         { cfg with
@@ -204,7 +217,8 @@ module Config =
             Provider = provider
             Embeddings = embeddings
             Agent = agent
-            Tools = tools }
+            Tools = tools
+            Recall = recall }
 
     /// Load configuration from an optional JSON file, layered over defaults, then environment overrides.
     let load (configPath: string option) : SamayConfig =

@@ -16,7 +16,7 @@ let private mkLearning () =
     store :> ILearningStore
 
 let private capture learning projectId json =
-    ClaudeCodeHooks.captureAsync learning projectId json CancellationToken.None
+    ClaudeCodeHooks.captureAsync learning projectId None json CancellationToken.None
 
 [<Fact>]
 let ``captures a failed Bash command from Claude Code`` () : Task = task {
@@ -114,7 +114,7 @@ let ``installs Claude Code hooks without touching existing settings and is idemp
     Directory.CreateDirectory dir |> ignore
     let path = Path.Combine(dir, "settings.json")
     File.WriteAllText(path, """{"theme":"dark","hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"other-tool"}]}]}}""")
-    match ClaudeCodeHooks.installClaudeHook path "samay hook claude" with
+    match ClaudeCodeHooks.installClaudeHook path "samay hook claude" true with
     | Ok true -> ()
     | other -> failwithf "expected the hook to be installed, got %A" other
     let root = JsonNode.Parse(File.ReadAllText path) :?> JsonObject
@@ -122,8 +122,9 @@ let ``installs Claude Code hooks without touching existing settings and is idemp
     let hooks = root.["hooks"] :?> JsonObject
     Assert.Equal(2, hooks.["PostToolUse"].AsArray().Count)
     Assert.Equal(1, hooks.["PostToolUseFailure"].AsArray().Count)
+    Assert.Equal(1, hooks.["UserPromptSubmit"].AsArray().Count)
     let textAfterFirst = File.ReadAllText path
-    match ClaudeCodeHooks.installClaudeHook path "samay hook claude" with
+    match ClaudeCodeHooks.installClaudeHook path "samay hook claude" true with
     | Ok false -> ()
     | other -> failwithf "expected no change on the second install, got %A" other
     Assert.Equal(textAfterFirst, File.ReadAllText path)
@@ -137,6 +138,7 @@ let ``installs Claude Code hooks without touching existing settings and is idemp
     let remainingHooks = afterRemove.["hooks"] :?> JsonObject
     Assert.Equal(1, remainingHooks.["PostToolUse"].AsArray().Count)
     Assert.False(remainingHooks.ContainsKey "PostToolUseFailure")
+    Assert.False(remainingHooks.ContainsKey "UserPromptSubmit")
     match ClaudeCodeHooks.uninstallClaudeHook path "samay hook claude" with
     | Ok false -> ()
     | other -> failwithf "expected no change on the second uninstall, got %A" other

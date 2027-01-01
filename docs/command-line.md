@@ -10,13 +10,15 @@ Run `samay --help` for the list of commands and options.
 | `samay workflows search\|record\|get\|delete` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
 | `samay stats` | summarize memories, failures, repeated failures and workflows |
 | `samay backup` | copy the SQLite database to a consistent backup file |
+| `samay recall "PROMPT"` | print the past failures and workflows that fit a prompt; reads the prompt from stdin when it isn't given |
 | `samay hook claude` | handle one Claude Code hook event from stdin |
-| `samay hook install claude` | add the capture hooks to Claude Code's settings file |
-| `samay hook uninstall claude` | remove the capture hooks from Claude Code's settings file |
-| `samay hook status claude` | report whether the capture hooks are installed |
+| `samay hook install claude` | add the capture and recall hooks to Claude Code's settings file |
+| `samay hook uninstall claude` | remove Samay's hooks from Claude Code's settings file |
+| `samay hook status claude` | report whether the hooks are installed |
+| `samay hook install\|uninstall\|status opencode` | manage the OpenCode plugin for automatic recall |
 | `samay index` | index a folder |
 | `samay ask "PROMPT"` | run the agent on a prompt; needs a model server, or `--mock` |
-| `samay doctor` | check the settings, database and Claude hook; add `--json` for JSON output |
+| `samay doctor` | check the settings, database, hooks and plugin; add `--json` for JSON output |
 | `samay init` | write a default settings file |
 | `samay version` | print the version |
 
@@ -25,7 +27,8 @@ Run `samay --help` for the list of commands and options.
 | `--db FILE` | the database file |
 | `--data-dir DIR` | the data folder, which holds `samay.db` |
 | `--config FILE` | the settings file |
-| `--project-id ID` | the project; `index`, `ask` and `hook claude` use the folder's name by default, and commands that store something use `default` |
+| `--project DIR` | the folder for `index`, `ask` and `recall` (default: the current folder) |
+| `--project-id ID` | the project; `index`, `ask`, `recall` and `hook claude` use the folder's name by default, and commands that store something use `default` |
 | `--limit N` | the most results to return |
 | `--workflow ID` | the workflow to link in `samay failures link` |
 | `--resolves-failure ID` | the failure that a new workflow solved |
@@ -33,7 +36,9 @@ Run `samay --help` for the list of commands and options.
 | `--include-index` | let `memory recent` include indexed files and chunks |
 | `--since WHEN` | stats window: a date like `2027-01-01` or a duration like `24h`, `7d` or `2w` |
 | `--settings FILE` | the Claude Code settings file for `samay hook install claude` (default `~/.claude/settings.json`) |
-| `--hook-command CMD` | the command stored by `hook install` / `hook uninstall` (default `samay hook claude`) |
+| `--hook-command CMD` | the command stored by `hook install` / `hook uninstall` (default `samay hook claude`); for `opencode`, the program that the plugin runs (default `samay`) |
+| `--no-recall` | let `samay hook install claude` add only the capture hooks, and remove the recall hook |
+| `--plugins-dir DIR` | the OpenCode plugin folder (default `~/.config/opencode/plugins`) |
 | `--json` | print JSON |
 
 The exit code is 0 on success, including when a search finds nothing, 2 for wrong usage and 1 for other errors. Errors go to stderr.
@@ -51,11 +56,11 @@ Indexing again makes the index match the folder: changed files are replaced and 
 
 At most 500 files are indexed unless `--max-files` is given, and files over 256 KB are skipped. JSON, YAML, TOML and CSS files are searchable by their first 1,500 characters only. Code and text formats include F#, C#, TypeScript, JavaScript, Python, Go, Rust, Java, C/C++, Kotlin, Swift, Ruby, PHP, Scala, Lua, Zig, PowerShell, Markdown, MDX, HTML, SQL, shell and plain text.
 
-## Capture hooks
+## Claude Code hooks
 
-`samay hook install claude` adds the hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing. `samay hook uninstall claude` removes the Samay hook while keeping other settings and hooks. `samay hook status claude` exits 0 when both hooks are installed and 1 otherwise.
+`samay hook install claude` adds the hook for failed commands and for [automatic recall](#automatic-recall) to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing. `samay hook uninstall claude` removes the Samay hook while keeping other settings and hooks. `samay hook status claude` exits 0 when both capture hooks are installed and 1 otherwise, and says whether recall is installed.
 
-The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The event's `cwd` folder name is the project id unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
+The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The name of the folder that Claude Code was started in is the project id, also for commands that run in a subfolder, unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
 
 Common secrets are replaced with `[REDACTED]` before any memory, workflow, failure or audit event is stored:
 
@@ -64,6 +69,28 @@ Common secrets are replaced with `[REDACTED]` before any memory, workflow, failu
 - passwords in URLs, and in options such as `--password ...`, `--token ...`, `curl -u user:...`, `mysql -p...`, `sshpass -p ...`, `docker login -p ...` and `redis-cli -a ...`
 
 Redaction is best-effort: a password in a form that isn't listed can still be stored. Entries stored by an earlier version aren't changed.
+
+## Automatic recall
+
+When you send a prompt, Samay looks for failures and workflows of the same project that fit it and adds them as short notes next to the prompt. The agent doesn't have to call a tool.
+
+| | Claude Code | OpenCode 2 |
+| --- | --- | --- |
+| Turn on | `samay hook install claude` | `samay hook install opencode` |
+| Turn off | `samay hook install claude --no-recall` | `samay hook uninstall opencode` |
+| Installed as | a `UserPromptSubmit` hook in `~/.claude/settings.json` | the plugin `samay-recall.js` in `~/.config/opencode/plugins` |
+
+`SAMAY_RECALL=false`, or `"recall": { "enabled": false }` in the settings file, turns it off for both.
+
+**What is added.** At most three notes of one line each and 1,500 characters in total, or nothing when nothing fits. A note gives the date, the command or title, the error and, when one is linked, the workflow that solved it. Failures that repeat each other are shown once. The notes are introduced as records of earlier work, not instructions. OpenCode keeps them in the message's metadata and sends them with the message; the prompt you see doesn't change.
+
+**Which project.** Claude Code recalls the project named after the folder it was started in, and OpenCode the one named after its open folder. Failures that the hook captured outside that folder are left out while the folder they ran in exists, because another project can have the same name; failures and workflows recorded through MCP or the command line have no folder, so give projects with the same folder name different ids. The MCP tools store under `default` unless `projectId` is given.
+
+**Delay.** The prompt waits for the notes. When `samay` is missing, fails or finds its database locked, the prompt goes on without them. The Claude Code hook gives up after 2 seconds and the OpenCode plugin after 3.
+
+**Secrets.** Stored text is redacted again before it is added, because entries from older versions may hold secrets. Recall compares text with the built-in embedder, so the prompt isn't sent to an embeddings server.
+
+The newest 1,000 failures and 1,000 workflows of the project are searched. `samay recall "PROMPT"` prints what a prompt would get.
 
 ## Linking a failure to its solution
 
@@ -98,6 +125,8 @@ Later sources win: the defaults, then the settings file (`--config`, `$SAMAY_CON
 | `SAMAY_MAX_STEPS` | most steps the agent takes | `8` |
 | `SAMAY_TEMPERATURE`, `SAMAY_MAX_TOKENS` | the agent's sampling temperature and longest answer | see `samay init` |
 | `SAMAY_USE_MEMORY`, `SAMAY_MAX_CONTEXT_CHARS` | whether the agent searches the memory first, and how much text it takes from it | see `samay init` |
+| `SAMAY_RECALL` | add past failures and workflows to prompts | `true` |
+| `SAMAY_RECALL_MAX_CHARS` | the most characters added to one prompt, up to 9,000 | `1500` |
 | `SAMAY_ALLOW_WRITE`, `SAMAY_ALLOW_SHELL` | let the agent write files or run shell commands | `false` |
 
 Samay sends no telemetry, and uses the network only for the servers you set.

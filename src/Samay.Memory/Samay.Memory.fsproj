@@ -11,6 +11,7 @@
     <Compile Include="LocalEmbedding.fs" />
     <Compile Include="HashEmbedder.fs" />
     <Compile Include="RecallBenchmark.fs" />
+    <Compile Include="Recall.fs" />
     <Compile Include="SqliteMemoryStore.fs" />
   </ItemGroup>
 
