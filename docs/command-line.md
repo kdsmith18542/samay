@@ -9,6 +9,7 @@ Run `samay --help` for the list of commands and options.
 | `samay failures search\|list\|record\|link` | manage failed attempts and link one to its solution |
 | `samay workflows search\|record` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
 | `samay stats` | summarize memories, failures, repeated failures and workflows |
+| `samay backup` | copy the SQLite database to a consistent backup file |
 | `samay hook claude` | handle one Claude Code hook event from stdin |
 | `samay hook install claude` | add the capture hooks to Claude Code's settings file |
 | `samay hook uninstall claude` | remove the capture hooks from Claude Code's settings file |
@@ -30,6 +31,7 @@ Run `samay --help` for the list of commands and options.
 | `--include-index` | let `memory recent` include indexed files and chunks |
 | `--since WHEN` | stats window: a date like `2027-01-01` or a duration like `24h`, `7d` or `2w` |
 | `--settings FILE` | the Claude Code settings file for `samay hook install claude` (default `~/.claude/settings.json`) |
+| `--hook-command CMD` | the command stored by `hook install` / `hook uninstall` (default `samay hook claude`) |
 | `--json` | print JSON |
 
 The exit code is 0 on success, including when a search finds nothing, 2 for wrong usage and 1 for other errors. Errors go to stderr.
@@ -63,7 +65,9 @@ Common API keys, tokens, private keys, authorization headers and `password=...`-
 
 `samay stats [--project-id ID] [--since WHEN] [--json]` prints counts of memories, notes, index entries, failures, linked failures and workflows, plus repeated failures. A failure counts as repeated when its embedding is at least 0.8 similar to an earlier failure in the same project. The MCP `project_stats` tool returns the same numbers and also accepts `since`.
 
-`samay memory recent` and the MCP `memory_recent` tool leave out indexed files and chunks by default. Pass `--include-index` or `includeIndex: true` to include them.
+`samay memory recent` and the MCP `memory_recent` tool leave out indexed files and chunks by default. Pass `--include-index` or `includeIndex: true` to include them, or `--kind` / `kind` to show one memory kind.
+
+`samay backup <path>` uses SQLite's online backup API to copy the current database, including recent writes in the WAL, to one consistent file.
 
 ## Settings
 
@@ -79,6 +83,7 @@ Later sources win: the defaults, then the settings file (`--config`, `$SAMAY_CON
 | `SAMAY_MODEL` | model name | `local-model` |
 | `SAMAY_API_KEY` | model server's API key | none |
 | `SAMAY_EMBEDDINGS_URL` | embeddings server, such as `http://localhost:8080/v1` | none; the built-in local neural embedder is used |
+| `SAMAY_EMBEDDINGS_KIND` | `local` or `hash` when `SAMAY_EMBEDDINGS_URL` is not set | `local` |
 | `SAMAY_EMBEDDINGS_MODEL` | embeddings model | `text-embedding-3-small` |
 | `SAMAY_EMBEDDINGS_API_KEY` | embeddings server's API key | none |
 | `SAMAY_EMBEDDINGS_DIMENSIONS` | vector length | `384` |

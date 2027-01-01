@@ -41,6 +41,34 @@ let ``config file is merged over defaults`` () =
         File.Delete path
 
 [<Fact>]
+let ``partial embeddings config is filled with defaults`` () =
+    let path = tempFile ()
+    try
+        File.WriteAllText(path, """{ "Embeddings": { "Kind": "hash" } }""")
+        let cfg = Config.load (Some path)
+        Assert.True(cfg.Embeddings.IsSome)
+        let embeddings = cfg.Embeddings.Value
+        Assert.Equal("hash", embeddings.Kind)
+        Assert.False(String.IsNullOrWhiteSpace embeddings.BaseUrl)
+        Assert.Equal(384, embeddings.Dimensions)
+        Assert.True(embeddings.ApiKey.IsNone)
+    finally
+        File.Delete path
+
+[<Fact>]
+let ``embeddings kind env selects the embedder`` () =
+    let previous = Environment.GetEnvironmentVariable("SAMAY_EMBEDDINGS_KIND")
+    let path = tempFile ()
+    try
+        Environment.SetEnvironmentVariable("SAMAY_EMBEDDINGS_KIND", "hash")
+        let cfg = Config.load (Some path)
+        Assert.True(cfg.Embeddings.IsSome)
+        Assert.Equal("hash", cfg.Embeddings.Value.Kind)
+    finally
+        Environment.SetEnvironmentVariable("SAMAY_EMBEDDINGS_KIND", previous)
+        if File.Exists path then File.Delete path
+
+[<Fact>]
 let ``stats window parses durations and dates`` () =
     let now = DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero)
     match StatsWindow.parseSince now "7d" with

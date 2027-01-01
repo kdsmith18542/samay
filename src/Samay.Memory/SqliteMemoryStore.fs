@@ -78,6 +78,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             Embedding BLOB
                         );
                         CREATE INDEX IF NOT EXISTS ix_memories_project ON memories(ProjectId);
+                        CREATE INDEX IF NOT EXISTS ix_memories_created ON memories(CreatedAt);
                         CREATE TABLE IF NOT EXISTS workflows (
                             Id INTEGER PRIMARY KEY AUTOINCREMENT,
                             ProjectId TEXT NOT NULL,
@@ -91,6 +92,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             CreatedAt TEXT NOT NULL,
                             Embedding BLOB
                         );
+                        CREATE INDEX IF NOT EXISTS ix_workflows_project ON workflows(ProjectId);
+                        CREATE INDEX IF NOT EXISTS ix_workflows_created ON workflows(CreatedAt);
                         CREATE TABLE IF NOT EXISTS failures (
                             Id INTEGER PRIMARY KEY AUTOINCREMENT,
                             ProjectId TEXT NOT NULL,
@@ -102,6 +105,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             ResolvedByWorkflowId INTEGER,
                             Embedding BLOB
                         );
+                        CREATE INDEX IF NOT EXISTS ix_failures_project ON failures(ProjectId);
+                        CREATE INDEX IF NOT EXISTS ix_failures_created ON failures(CreatedAt);
                         CREATE TABLE IF NOT EXISTS audit_events (
                             Id INTEGER PRIMARY KEY AUTOINCREMENT,
                             Timestamp TEXT NOT NULL,
@@ -145,7 +150,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                         alter.CommandText <- "ALTER TABLE failures ADD COLUMN Embedding BLOB"
                         alter.ExecuteNonQuery() |> ignore
                     use cmd2 = conn.CreateCommand()
-                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '4')"
+                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '5')"
                     cmd2.ExecuteNonQuery() |> ignore
                     initialized <- true)
 
@@ -352,6 +357,35 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                 let name = sprintf "$kind%d" index
                 clauses.Add (sprintf "Kind <> %s" name)
                 cmd.Parameters.AddWithValue(name, kind) |> ignore
+            let where = if clauses.Count > 0 then " WHERE " + String.concat " AND " clauses else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt FROM memories" + where + " ORDER BY CreatedAt DESC LIMIT $limit"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let results = ResizeArray<MemoryRecord>()
+            while reader.Read() do
+                results.Add(readMemory reader)
+            return List.ofSeq results
+        }
+
+        member _.RecentFilteredAsync(projectId, kind, excludeKinds, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 20
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let clauses = ResizeArray<string>()
+            if projectId.IsSome then clauses.Add "ProjectId = $project"
+            match kind with
+            | Some value when not (String.IsNullOrWhiteSpace value) ->
+                clauses.Add "Kind = $kind"
+                cmd.Parameters.AddWithValue("$kind", value.Trim()) |> ignore
+            | _ -> ()
+            for index, excluded in List.indexed (List.distinct excludeKinds) do
+                let name = sprintf "$kind%d" index
+                clauses.Add (sprintf "Kind <> %s" name)
+                cmd.Parameters.AddWithValue(name, excluded) |> ignore
             let where = if clauses.Count > 0 then " WHERE " + String.concat " AND " clauses else ""
             cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt FROM memories" + where + " ORDER BY CreatedAt DESC LIMIT $limit"
             match projectId with
@@ -732,6 +766,27 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                 Workflows = workflows
                 VerifiedWorkflows = verifiedWorkflows
             }
+        }
+
+    // -------------------- IBackupStore --------------------
+
+    interface IBackupStore with
+        member _.BackupToAsync(destination, ct) = task {
+            ct.ThrowIfCancellationRequested()
+            ensureInitialized ()
+            let sourceFull = Path.GetFullPath dbPath
+            let destinationFull = Path.GetFullPath destination
+            if String.Equals(sourceFull, destinationFull, StringComparison.Ordinal) then
+                raise (InvalidOperationException("Backup destination must be different from the current database."))
+            let dir = Path.GetDirectoryName destinationFull
+            if not (String.IsNullOrEmpty dir) then Directory.CreateDirectory(dir) |> ignore
+            use source = openConn ()
+            let destinationConnectionString = SqliteConnectionStringBuilder(DataSource = destinationFull).ToString()
+            use destinationConnection = new SqliteConnection(destinationConnectionString)
+            destinationConnection.Open()
+            source.BackupDatabase(destinationConnection)
+            ct.ThrowIfCancellationRequested()
+            return ()
         }
 
     // -------------------- IAuditLog --------------------

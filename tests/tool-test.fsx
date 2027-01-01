@@ -121,7 +121,7 @@ let checks () =
 
     let code, out, err = run tempRoot toolPath [ "--help" ] None 30000
     checkExit "samay --help" code out err
-    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "stats"; "index"; "hook"; "doctor"; "init" ] do
+    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "stats"; "backup"; "index"; "hook"; "doctor"; "init" ] do
         checkContains "samay --help" command out
     ok "samay --help lists the documented commands"
 
@@ -242,6 +242,19 @@ let checks () =
     checkContains "samay stats since" "\"failures\": 2" out
     ok "samay stats summarizes memories, failures, repeats and workflows"
 
+    let backupPath = Path.Combine(tempRoot, "backup.db")
+    let code, out, err =
+        run tempRoot toolPath [ "backup"; backupPath; "--config"; configPath; "--db"; linkDb ] None 60000
+    checkExit "samay backup" code out err
+    checkContains "samay backup" "Backed up database to" out
+    let code, out, err =
+        run tempRoot toolPath
+            [ "stats"; "--project-id"; "linkp"; "--json"; "--config"; configPath; "--db"; backupPath ]
+            None 60000
+    checkExit "samay stats on backup" code out err
+    checkContains "samay stats on backup" "\"failures\": 2" out
+    ok "samay backup copies the database consistently"
+
     let settingsPath = Path.Combine(tempRoot, "claude-settings.json")
     File.WriteAllText(settingsPath, """{"theme":"dark"}""")
     let code, out, err =
@@ -270,6 +283,16 @@ let checks () =
         run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath ] None 30000
     checkExit "samay hook uninstall claude again" code out err
     checkContains "hook uninstall again" "No Claude Code hooks found" out
+    let customCommand = "/opt/samay/samay hook claude"
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "install"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
+    checkExit "samay hook install custom command" code out err
+    checkContains "hook install custom command" customCommand (File.ReadAllText settingsPath)
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
+    checkExit "samay hook uninstall custom command" code out err
+    if (File.ReadAllText settingsPath).Contains("samay hook claude", StringComparison.Ordinal) then
+        fail "samay hook uninstall --hook-command left the hook command in settings"
     ok "samay hook install and uninstall merge into settings without duplicates"
 
     let docs = Path.Combine(tempRoot, "docs")

@@ -24,6 +24,7 @@ Commands:
   workflows  Recorded workflows: search <query> | record (verified only with --evidence)
   failures   Failed attempts: search <query> | list | record | link <failure-id> --workflow <workflow-id>
   stats      Summarize memories, failures, repeated failures and workflows: stats [--project-id <id>] [--since 7d|2027-01-01]
+  backup     Back up the SQLite database consistently: backup <path>
   hook       Claude Code capture hooks: hook claude | hook install claude | hook uninstall claude
   doctor     Validate configuration and storage
   init       Write a default config file
@@ -38,6 +39,7 @@ Common options:
   --include-index      Include indexed files and chunks in memory recent
   --since <when>       Stats window: a date like 2027-01-01 or a duration like 7d
   --settings <path>    Claude Code settings file for hook install (default ~/.claude/settings.json)
+  --hook-command <cmd> Command stored in Claude Code hooks (default 'samay hook claude')
 
 Ask options:
   --project <dir>      Working directory for the agent (default: current directory)
@@ -67,7 +69,7 @@ let private parseArgs (argv: string[]) : ParsedArgs =
             "--kind"; "--tags"; "--limit"; "--importance"; "--evidence"
             "--title"; "--description"; "--plan"; "--result"; "--error"; "--attempt"
             "--query"; "--content"; "--max-files"; "--workflow"; "--resolves-failure"; "--settings"
-            "--since"
+            "--since"; "--hook-command"
         ]
     let boolFlags =
         set [
@@ -202,12 +204,17 @@ let private runHookClaude (p: ParsedArgs) : Task<int> = task {
         return 1
 }
 
+let private hookCommand (p: ParsedArgs) =
+    flagOpt "--hook-command" p
+    |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+    |> Option.defaultValue "samay hook claude"
+
 let private installClaudeHook (p: ParsedArgs) : int =
     let settingsPath =
         flagOpt "--settings" p
         |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
         |> Path.GetFullPath
-    match ClaudeCodeHooks.installClaudeHook settingsPath "samay hook claude" with
+    match ClaudeCodeHooks.installClaudeHook settingsPath (hookCommand p) with
     | Ok true ->
         printfn "Installed Claude Code hooks in %s" settingsPath
         0
@@ -223,7 +230,7 @@ let private uninstallClaudeHook (p: ParsedArgs) : int =
         flagOpt "--settings" p
         |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
         |> Path.GetFullPath
-    match ClaudeCodeHooks.uninstallClaudeHook settingsPath "samay hook claude" with
+    match ClaudeCodeHooks.uninstallClaudeHook settingsPath (hookCommand p) with
     | Ok true ->
         printfn "Removed Claude Code hooks from %s" settingsPath
         0
@@ -242,7 +249,7 @@ let private runHook (p: ParsedArgs) : Task<int> = task {
     | "claude", "uninstall" :: _ | "uninstall", "claude" :: _ -> return uninstallClaudeHook p
     | "claude", _ -> return! runHookClaude p
     | _ ->
-        eprintfn "Usage: samay hook claude | samay hook install claude | samay hook uninstall claude [--settings <path>]"
+        eprintfn "Usage: samay hook claude | samay hook install claude | samay hook uninstall claude [--settings <path>] [--hook-command <cmd>]"
         return 2
 }
 
@@ -349,10 +356,13 @@ let private runMemory (p: ParsedArgs) : Task<int> = task {
                 return 0
         | "recent" ->
             let projectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+            let kind = flagOpt "--kind" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) |> Option.map (fun s -> s.Trim())
             let limit = flagInt "--limit" p |> Option.defaultValue 10
             let! records =
-                if hasFlag "--include-index" p then memory.RecentAsync(projectId, limit, CancellationToken.None)
-                else memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limit, CancellationToken.None)
+                match kind with
+                | Some selected -> memory.RecentFilteredAsync(projectId, Some selected, [], limit, CancellationToken.None)
+                | None when hasFlag "--include-index" p -> memory.RecentAsync(projectId, limit, CancellationToken.None)
+                | None -> memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limit, CancellationToken.None)
             if hasFlag "--json" p then printResultJson (box records)
             elif records.IsEmpty then printfn "No memories stored yet."
             else printfn "%s" (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")
@@ -633,6 +643,27 @@ let private runStats (p: ParsedArgs) : Task<int> = task {
         return 1
 }
 
+// ---------------------------------------------------------------- backup
+
+let private runBackup (p: ParsedArgs) : Task<int> = task {
+    match p.Positionals |> List.tryHead |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) with
+    | None ->
+        eprintfn "Usage: samay backup <path> [--config <file>] [--db <path>]"
+        return 2
+    | Some destination ->
+        try
+            let config = loadConfig p
+            let store, _embedder = SamayAgent.createStore config
+            let backupStore = store :> IBackupStore
+            let fullPath = Path.GetFullPath destination
+            do! backupStore.BackupToAsync(fullPath, CancellationToken.None)
+            printfn "Backed up database to %s" fullPath
+            return 0
+        with ex ->
+            eprintfn "Error: %s" ex.Message
+            return 1
+}
+
 // ---------------------------------------------------------------- doctor / init
 
 let private runDoctor (p: ParsedArgs) : Task<int> = task {
@@ -704,6 +735,7 @@ let main argv =
                 | "workflows" -> runWorkflows p
                 | "failures" -> runFailures p
                 | "stats" -> runStats p
+                | "backup" -> runBackup p
                 | "hook" | "hooks" -> runHook p
                 | "doctor" -> runDoctor p
                 | "init" -> runInit p
