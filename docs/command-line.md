@@ -30,6 +30,10 @@ Run `samay --help` for the list of commands and options.
 | `--project DIR` | the folder for `index`, `ask` and `recall` (default: the current folder) |
 | `--project DIR`, `--project-id ID` with `mcp` | the one project to serve (default: all) |
 | `--project-id ID` | the project; `index`, `ask`, `recall` and `hook claude` use the folder's name by default, and commands that store something use `default` |
+| `--title`, `--description`, `--tags a,b` | the title, description and tags of a new record |
+| `--content`, `--kind`, `--importance N` with `memory add` | the note's text, its kind (default `note`) and its importance from 0 to 1 (default 0.5) |
+| `--error`, `--attempt` with `failures record` | why it failed, and what was tried |
+| `--plan`, `--result`, `--evidence` with `workflows record` | the steps, their result and the proof that they worked; `--no-verify` records the workflow as unverified |
 | `--limit N` | the most results to return |
 | `--workflow ID` | the workflow to link in `samay failures link` |
 | `--resolves-failure ID` | the failure that a new workflow solved |
@@ -40,9 +44,16 @@ Run `samay --help` for the list of commands and options.
 | `--hook-command CMD` | the command stored by `hook install` / `hook uninstall` (default `samay hook claude`); for `opencode`, the program that the plugin runs (default `samay`) |
 | `--no-recall` | let `samay hook install claude` add only the capture hooks, and remove the recall hook |
 | `--plugins-dir DIR` | the OpenCode plugin folder (default `~/.config/opencode/plugins`) |
+| `--max-files N` | the most files that `index` reads (default 500) |
+| `--max-steps N` | the most steps that `ask` takes |
+| `--allow-write`, `--allow-shell` | let `ask` write files or run shell commands |
+| `--offline` | refuse model and embeddings addresses that aren't on this machine |
+| `--mock` | use a mock model, without a model server |
 | `--json` | print JSON |
 
 The exit code is 0 on success, including when a search finds nothing, 2 for wrong usage and 1 for other errors. Errors go to stderr.
+
+Output to a file or another program is UTF-8 on every system. Windows PowerShell and PowerShell decode the output of programs with the console's code page; to pass on text with accents or other scripts, run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
 
 ## Limiting the MCP server to one project
 
@@ -115,11 +126,26 @@ The newest 1,000 failures and 1,000 workflows of the project are searched. `sama
 
 `samay memory recent` and the MCP `memory_recent` tool leave out indexed files and chunks by default. Pass `--include-index` or `includeIndex: true` to include them, or `--kind` / `kind` to show one memory kind.
 
-`samay backup <path>` uses SQLite's online backup API to copy the current database, including recent writes in the WAL, to one consistent file.
+`samay backup <path>` uses SQLite's online backup API to copy the current database, including recent writes in the WAL, to one consistent file. A file that is already at that path is replaced.
+
+## Who can read the files
+
+| | Linux and macOS | Windows |
+| --- | --- | --- |
+| database, and the `-wal` and `-shm` files beside it | your user account only; files from earlier versions are changed when a command opens the database | the permissions of their folder |
+| backups | your user account only | the permissions of their folder |
+| settings file | your user account only when `samay init` creates it, and any settings file that holds an API key | the permissions of its folder |
+| folders that Samay creates | your user account only; existing folders don't change | the permissions of the folder above |
+
+On Windows, your user folder, which holds `.samay`, is closed to other standard users by default. Check the permissions of another folder before you keep the database or an API key there.
+
+On Linux and macOS, backups made by earlier versions keep their permissions. `chmod 600 FILE` closes one to other users. Files that belong to another user, and file systems without permissions, are left as they are.
 
 ## Settings
 
-Later sources win: the defaults, then the settings file (`--config`, `$SAMAY_CONFIG` or `~/.samay/config.json`), then environment variables, then options.
+Later sources win: the defaults, then the settings file (`--config`, `$SAMAY_CONFIG` or `~/.samay/config.json`), then environment variables, then options. When `$SAMAY_DATA_DIR` is set, the default settings file is `config.json` in that folder.
+
+`samay init` writes the defaults to the file given with `--config`, or to `~/.samay/config.json`. In a settings file, `dbPath` sets where the database is. `dataDir` doesn't move it, and neither does `$SAMAY_DATA_DIR` when the settings file has a `dbPath`, as files from `samay init` do.
 
 | Variable | Setting | Default |
 | --- | --- | --- |
@@ -136,8 +162,10 @@ Later sources win: the defaults, then the settings file (`--config`, `$SAMAY_CON
 | `SAMAY_EMBEDDINGS_API_KEY` | embeddings server's API key | none |
 | `SAMAY_EMBEDDINGS_DIMENSIONS` | vector length | `384` |
 | `SAMAY_MAX_STEPS` | most steps the agent takes | `8` |
-| `SAMAY_TEMPERATURE`, `SAMAY_MAX_TOKENS` | the agent's sampling temperature and longest answer | see `samay init` |
-| `SAMAY_USE_MEMORY`, `SAMAY_MAX_CONTEXT_CHARS` | whether the agent searches the memory first, and how much text it takes from it | see `samay init` |
+| `SAMAY_TEMPERATURE` | sampling temperature for `samay ask`, 0 or higher | `0.2` |
+| `SAMAY_MAX_TOKENS` | longest answer of the model in tokens, for each step of `samay ask` | none: the model server decides, and Anthropic gets 1024 |
+| `SAMAY_USE_MEMORY` | whether the agent searches the memory first | `true` |
+| `SAMAY_MAX_CONTEXT_CHARS` | the most text the agent takes from the memory | `12000` |
 | `SAMAY_RECALL` | add past failures and workflows to prompts | `true` |
 | `SAMAY_RECALL_MAX_CHARS` | the most characters added to one prompt, up to 9,000 | `1500` |
 | `SAMAY_ALLOW_WRITE`, `SAMAY_ALLOW_SHELL` | let the agent write files or run shell commands | `false` |

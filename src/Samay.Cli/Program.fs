@@ -206,10 +206,12 @@ let private runMcp (p: ParsedArgs) : Task<int> = task {
 
 // ---------------------------------------------------------------- hook
 
-/// Standard input as UTF-8, whatever the console's encoding is.
+/// Piped input as UTF-8, whatever the console's encoding is. Typed input keeps the console's encoding.
 let private readStdin () =
-    use reader = new StreamReader(Console.OpenStandardInput(), Text.UTF8Encoding false)
-    reader.ReadToEnd()
+    if Console.IsInputRedirected then
+        use reader = new StreamReader(Console.OpenStandardInput(), Text.UTF8Encoding false)
+        reader.ReadToEnd()
+    else Console.In.ReadToEnd()
 
 /// The folder a Claude Code session started in. It stays the same when a command changes the working directory.
 let private claudeProjectDir () = Option.ofObj (Environment.GetEnvironmentVariable "CLAUDE_PROJECT_DIR")
@@ -368,9 +370,7 @@ let private runRecall (p: ParsedArgs) : Task<int> = task {
         let folder = flagOpt "--project" p |> Option.defaultValue (Directory.GetCurrentDirectory()) |> Path.GetFullPath
         let config = loadConfig p
         let! text = AutomaticRecall.findAsync config (flagOpt "--project-id" p) [ folder ] prompt CancellationToken.None
-        if text <> "" then
-            use output = Console.OpenStandardOutput()
-            output.Write(ReadOnlySpan(Text.Encoding.UTF8.GetBytes(text + "\n")))
+        if text <> "" then printf "%s\n" text
         elif not config.Recall.Enabled then eprintfn "Automatic recall is turned off."
         else eprintfn "No past failures or workflows fit this prompt."
         return 0
@@ -434,6 +434,62 @@ let private runAsk (p: ParsedArgs) : Task<int> = task {
 
 // ---------------------------------------------------------------- memory
 
+let private addMemory (p: ParsedArgs) (memory: IMemoryStore) (rest: string list) : Task<int> = task {
+    let title = match List.tryItem 0 rest with Some t -> t | None -> flagOpt "--title" p |> Option.defaultValue ""
+    let content = match List.tryItem 1 rest with Some c -> c | None -> flagOpt "--content" p |> Option.defaultValue ""
+    if String.IsNullOrWhiteSpace title || String.IsNullOrWhiteSpace content then
+        eprintfn "Usage: samay memory add \"<title>\" \"<content>\" [--project-id <id>] [--kind <kind>] [--tags a,b]"
+        return 2
+    else
+        let record = {
+            Id = Guid.NewGuid().ToString("N")
+            ProjectId = projectIdOrDefault p
+            Kind = flagOpt "--kind" p |> Option.defaultValue "note"
+            Title = title
+            Content = content
+            Tags = flagOpt "--tags" p |> Option.map splitTags |> Option.defaultValue []
+            Importance = flagFloat "--importance" p |> Option.defaultValue 0.5
+            CreatedAt = DateTimeOffset.UtcNow
+        }
+        let! stored = memory.StoreAsync(record, CancellationToken.None)
+        if hasFlag "--json" p then printResultJson (box stored)
+        else printfn "Stored memory %s (%s)" stored.Id stored.Title
+        return 0
+}
+
+let private searchMemory (p: ParsedArgs) (memory: IMemoryStore) (rest: string list) : Task<int> = task {
+    let query = match String.concat " " rest with | "" -> flagOpt "--query" p |> Option.defaultValue "" | q -> q
+    if String.IsNullOrWhiteSpace query then
+        eprintfn "Usage: samay memory search <query> [--project-id <id>] [--kind <kind>] [--limit <n>]"
+        return 2
+    else
+        let queryObj = {
+            Query = query
+            ProjectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+            Kind = flagOpt "--kind" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+            Limit = flagInt "--limit" p |> Option.defaultValue 8
+        }
+        let! hits = memory.SearchAsync(queryObj, CancellationToken.None)
+        if hasFlag "--json" p then printResultJson (box hits)
+        else printfn "%s" (Formatting.formatMemoryHits hits)
+        return 0
+}
+
+let private recentMemories (p: ParsedArgs) (memory: IMemoryStore) : Task<int> = task {
+    let projectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+    let kind = flagOpt "--kind" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) |> Option.map (fun s -> s.Trim())
+    let limit = flagInt "--limit" p |> Option.defaultValue 10
+    let! records =
+        match kind with
+        | Some selected -> memory.RecentFilteredAsync(projectId, Some selected, [], limit, CancellationToken.None)
+        | None when hasFlag "--include-index" p -> memory.RecentAsync(projectId, limit, CancellationToken.None)
+        | None -> memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limit, CancellationToken.None)
+    if hasFlag "--json" p then printResultJson (box records)
+    elif records.IsEmpty then printfn "No memories stored yet."
+    else printfn "%s" (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")
+    return 0
+}
+
 let private runMemory (p: ParsedArgs) : Task<int> = task {
     let sub = p.Positionals |> List.tryHead |> Option.defaultValue ""
     let rest = if p.Positionals.IsEmpty then [] else p.Positionals.Tail
@@ -444,55 +500,11 @@ let private runMemory (p: ParsedArgs) : Task<int> = task {
         let learning = store :> ILearningStore
         match sub with
         | "add" ->
-            let title = match List.tryItem 0 rest with Some t -> t | None -> flagOpt "--title" p |> Option.defaultValue ""
-            let content = match List.tryItem 1 rest with Some c -> c | None -> flagOpt "--content" p |> Option.defaultValue ""
-            if String.IsNullOrWhiteSpace title || String.IsNullOrWhiteSpace content then
-                eprintfn "Usage: samay memory add \"<title>\" \"<content>\" [--project-id <id>] [--kind <kind>] [--tags a,b]"
-                return 2
-            else
-                let record = {
-                    Id = Guid.NewGuid().ToString("N")
-                    ProjectId = projectIdOrDefault p
-                    Kind = flagOpt "--kind" p |> Option.defaultValue "note"
-                    Title = title
-                    Content = content
-                    Tags = flagOpt "--tags" p |> Option.map splitTags |> Option.defaultValue []
-                    Importance = flagFloat "--importance" p |> Option.defaultValue 0.5
-                    CreatedAt = DateTimeOffset.UtcNow
-                }
-                let! stored = memory.StoreAsync(record, CancellationToken.None)
-                if hasFlag "--json" p then printResultJson (box stored)
-                else printfn "Stored memory %s (%s)" stored.Id stored.Title
-                return 0
+            return! addMemory p memory rest
         | "search" ->
-            let query = match String.concat " " rest with | "" -> flagOpt "--query" p |> Option.defaultValue "" | q -> q
-            if String.IsNullOrWhiteSpace query then
-                eprintfn "Usage: samay memory search <query> [--project-id <id>] [--kind <kind>] [--limit <n>]"
-                return 2
-            else
-                let queryObj = {
-                    Query = query
-                    ProjectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
-                    Kind = flagOpt "--kind" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
-                    Limit = flagInt "--limit" p |> Option.defaultValue 8
-                }
-                let! hits = memory.SearchAsync(queryObj, CancellationToken.None)
-                if hasFlag "--json" p then printResultJson (box hits)
-                else printfn "%s" (Formatting.formatMemoryHits hits)
-                return 0
+            return! searchMemory p memory rest
         | "recent" ->
-            let projectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
-            let kind = flagOpt "--kind" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) |> Option.map (fun s -> s.Trim())
-            let limit = flagInt "--limit" p |> Option.defaultValue 10
-            let! records =
-                match kind with
-                | Some selected -> memory.RecentFilteredAsync(projectId, Some selected, [], limit, CancellationToken.None)
-                | None when hasFlag "--include-index" p -> memory.RecentAsync(projectId, limit, CancellationToken.None)
-                | None -> memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limit, CancellationToken.None)
-            if hasFlag "--json" p then printResultJson (box records)
-            elif records.IsEmpty then printfn "No memories stored yet."
-            else printfn "%s" (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")
-            return 0
+            return! recentMemories p memory
         | "get" ->
             match List.tryHead rest with
             | None ->
@@ -515,7 +527,7 @@ let private runMemory (p: ParsedArgs) : Task<int> = task {
                 return 2
             | Some id ->
                 let! deleted = memory.DeleteAsync(id, CancellationToken.None)
-                printfn "%s" (if deleted then sprintf "Deleted memory %s" id else sprintf "Memory not found: %s" id)
+                if deleted then printfn "Deleted memory %s" id else printfn "Memory not found: %s" id
                 return (if deleted then 0 else 1)
         | _ ->
             eprintfn "Usage: samay memory <add|search|recent|get|delete> ..."
@@ -526,6 +538,81 @@ let private runMemory (p: ParsedArgs) : Task<int> = task {
 }
 
 // ---------------------------------------------------------------- workflows / failures
+
+/// A workflow can only solve a failure of its own project.
+let private checkFailureToLink (learning: ILearningStore) (projectId: string) (failureId: int64 option) : Task<Result<unit, string>> = task {
+    match failureId with
+    | None -> return Ok ()
+    | Some id ->
+        let! failure = learning.GetFailureAsync(id, CancellationToken.None)
+        return
+            match failure with
+            | None -> Error (sprintf "Failure #%d not found" id)
+            | Some f when f.ProjectId <> projectId ->
+                Error (sprintf "Failure #%d belongs to project '%s', not '%s'" id f.ProjectId projectId)
+            | Some _ -> Ok ()
+}
+
+let private saveWorkflow (p: ParsedArgs) (learning: ILearningStore) (wf: WorkflowRecord) (resolvesFailureId: int64 option) : Task<int> = task {
+    let! saved = learning.RecordWorkflowAsync(wf, CancellationToken.None)
+    let status = if saved.Verified then "verified" else "unverified"
+    match resolvesFailureId with
+    | Some failureId ->
+        let! linked = learning.LinkFailureToWorkflowAsync(failureId, saved.Id, CancellationToken.None)
+        if hasFlag "--json" p then printResultJson (box saved)
+        elif linked then
+            printfn "Recorded workflow #%d (%s): %s and linked failure #%d" saved.Id status saved.Title failureId
+        else
+            eprintfn "Workflow #%d recorded, but failure #%d could not be linked" saved.Id failureId
+        return (if linked then 0 else 1)
+    | None ->
+        if hasFlag "--json" p then printResultJson (box saved)
+        else printfn "Recorded workflow #%d (%s): %s" saved.Id status saved.Title
+        return 0
+}
+
+let private workflowFromOptions (p: ParsedArgs) (title: string) (plan: string) : WorkflowRecord =
+    {
+        Id = 0L
+        ProjectId = projectIdOrDefault p
+        Title = title
+        Description = flagOpt "--description" p |> Option.defaultValue ""
+        Plan = plan
+        Result = flagOpt "--result" p |> Option.defaultValue ""
+        Tags = flagOpt "--tags" p |> Option.map splitTags |> Option.defaultValue []
+        Verified = not (hasFlag "--no-verify" p)
+        Evidence = flagOpt "--evidence" p |> Option.defaultValue ""
+        CreatedAt = DateTimeOffset.UtcNow
+    }
+
+let private recordWorkflow (p: ParsedArgs) (learning: ILearningStore) : Task<int> = task {
+    let title = flagOpt "--title" p |> Option.defaultValue ""
+    let plan = flagOpt "--plan" p |> Option.defaultValue ""
+    let failureIdResult =
+        match flagOpt "--resolves-failure" p with
+        | None -> Ok None
+        | Some s ->
+            match parseId s with
+            | Some id -> Ok (Some id)
+            | None -> Error "--resolves-failure requires a positive failure id"
+    if String.IsNullOrWhiteSpace title || String.IsNullOrWhiteSpace plan then
+        eprintfn "Usage: samay workflows record --title <t> --description <d> --plan <p> --result <r> [--evidence <proof>] [--tags a,b] [--project-id <id>] [--resolves-failure <id>] [--no-verify]"
+        return 2
+    else
+        match failureIdResult with
+        | Error message ->
+            eprintfn "Error: %s" message
+            return 2
+        | Ok resolvesFailureId ->
+            let wf = workflowFromOptions p title plan
+            let! precheck = checkFailureToLink learning wf.ProjectId resolvesFailureId
+            match precheck with
+            | Error message ->
+                eprintfn "Error: %s" message
+                return 1
+            | Ok () ->
+                return! saveWorkflow p learning wf resolvesFailureId
+}
 
 let private runWorkflows (p: ParsedArgs) : Task<int> = task {
     let sub = p.Positionals |> List.tryHead |> Option.defaultValue ""
@@ -571,73 +658,67 @@ let private runWorkflows (p: ParsedArgs) : Task<int> = task {
                 if deleted then printfn "Deleted workflow #%d" id else printfn "Workflow not found: %d" id
                 return (if deleted then 0 else 1)
         | "record" ->
-            let title = flagOpt "--title" p |> Option.defaultValue ""
-            let plan = flagOpt "--plan" p |> Option.defaultValue ""
-            let failureIdResult =
-                match flagOpt "--resolves-failure" p with
-                | None -> Ok None
-                | Some s ->
-                    match parseId s with
-                    | Some id -> Ok (Some id)
-                    | None -> Error "--resolves-failure requires a positive failure id"
-            if String.IsNullOrWhiteSpace title || String.IsNullOrWhiteSpace plan then
-                eprintfn "Usage: samay workflows record --title <t> --description <d> --plan <p> --result <r> [--evidence <proof>] [--tags a,b] [--project-id <id>] [--resolves-failure <id>] [--no-verify]"
-                return 2
-            else
-                match failureIdResult with
-                | Error message ->
-                    eprintfn "Error: %s" message
-                    return 2
-                | Ok resolvesFailureId ->
-                    let wf = {
-                        Id = 0L
-                        ProjectId = projectIdOrDefault p
-                        Title = title
-                        Description = flagOpt "--description" p |> Option.defaultValue ""
-                        Plan = plan
-                        Result = flagOpt "--result" p |> Option.defaultValue ""
-                        Tags = flagOpt "--tags" p |> Option.map splitTags |> Option.defaultValue []
-                        Verified = not (hasFlag "--no-verify" p)
-                        Evidence = flagOpt "--evidence" p |> Option.defaultValue ""
-                        CreatedAt = DateTimeOffset.UtcNow
-                    }
-                    let! precheck =
-                        match resolvesFailureId with
-                        | None -> Task.FromResult (Ok ())
-                        | Some failureId -> task {
-                            let! failure = learning.GetFailureAsync(failureId, CancellationToken.None)
-                            match failure with
-                            | None -> return Error (sprintf "Failure #%d not found" failureId)
-                            | Some f when f.ProjectId <> wf.ProjectId ->
-                                return Error (sprintf "Failure #%d belongs to project '%s', not '%s'" failureId f.ProjectId wf.ProjectId)
-                            | Some _ -> return Ok ()
-                        }
-                    match precheck with
-                    | Error message ->
-                        eprintfn "Error: %s" message
-                        return 1
-                    | Ok () ->
-                        let! saved = learning.RecordWorkflowAsync(wf, CancellationToken.None)
-                        match resolvesFailureId with
-                        | Some failureId ->
-                            let! linked = learning.LinkFailureToWorkflowAsync(failureId, saved.Id, CancellationToken.None)
-                            if hasFlag "--json" p then printResultJson (box saved)
-                            elif linked then
-                                printfn "Recorded workflow #%d (%s): %s and linked failure #%d"
-                                    saved.Id (if saved.Verified then "verified" else "unverified") saved.Title failureId
-                            else
-                                eprintfn "Workflow #%d recorded, but failure #%d could not be linked" saved.Id failureId
-                            return (if linked then 0 else 1)
-                        | None ->
-                            if hasFlag "--json" p then printResultJson (box saved)
-                            else printfn "Recorded workflow #%d (%s): %s" saved.Id (if saved.Verified then "verified" else "unverified") saved.Title
-                            return 0
+            return! recordWorkflow p learning
         | _ ->
             eprintfn "Usage: samay workflows <search|record|get|delete> ..."
             return 2
     with ex ->
         eprintfn "Error: %s" ex.Message
         return 1
+}
+
+let private recordFailure (p: ParsedArgs) (learning: ILearningStore) : Task<int> = task {
+    let title = flagOpt "--title" p |> Option.defaultValue ""
+    let projectId = projectIdOrDefault p
+    let resolvedByResult =
+        match flagOpt "--resolved-by-workflow" p with
+        | None -> Ok None
+        | Some s ->
+            match parseId s with
+            | Some id -> Ok (Some id)
+            | None -> Error "--resolved-by-workflow requires a positive workflow id"
+    if String.IsNullOrWhiteSpace title then
+        eprintfn "Usage: samay failures record --title <t> --description <d> --error <e> --attempt <a> [--project-id <id>] [--resolved-by-workflow <id>]"
+        return 2
+    else
+        match resolvedByResult with
+        | Error message ->
+            eprintfn "Error: %s" message
+            return 2
+        | Ok resolvedBy ->
+            let! precheck =
+                match resolvedBy with
+                | None -> Task.FromResult (Ok ())
+                | Some workflowId -> task {
+                    let! workflow = learning.GetWorkflowAsync(workflowId, CancellationToken.None)
+                    match workflow with
+                    | None -> return Error (sprintf "Workflow #%d not found" workflowId)
+                    | Some w when w.ProjectId <> projectId ->
+                        return Error (sprintf "Workflow #%d belongs to project '%s', not '%s'" workflowId w.ProjectId projectId)
+                    | Some _ -> return Ok ()
+                }
+            match precheck with
+            | Error message ->
+                eprintfn "Error: %s" message
+                return 1
+            | Ok () ->
+                let f = {
+                    Id = 0L
+                    ProjectId = projectId
+                    Title = title
+                    Description = flagOpt "--description" p |> Option.defaultValue ""
+                    Error = flagOpt "--error" p |> Option.defaultValue ""
+                    Attempt = flagOpt "--attempt" p |> Option.defaultValue ""
+                    CreatedAt = DateTimeOffset.UtcNow
+                    ResolvedByWorkflowId = resolvedBy
+                }
+                let! saved = learning.RecordFailureAsync(f, CancellationToken.None)
+                if hasFlag "--json" p then printResultJson (box saved)
+                else
+                    match resolvedBy with
+                    | Some workflowId -> printfn "Recorded failure #%d: %s and linked workflow #%d" saved.Id saved.Title workflowId
+                    | None -> printfn "Recorded failure #%d: %s" saved.Id saved.Title
+                return 0
 }
 
 let private runFailures (p: ParsedArgs) : Task<int> = task {
@@ -725,57 +806,7 @@ let private runFailures (p: ParsedArgs) : Task<int> = task {
                 eprintfn "Usage: samay failures link <failure-id> --workflow <workflow-id>"
                 return 2
         | "record" ->
-            let title = flagOpt "--title" p |> Option.defaultValue ""
-            let projectId = projectIdOrDefault p
-            let resolvedByResult =
-                match flagOpt "--resolved-by-workflow" p with
-                | None -> Ok None
-                | Some s ->
-                    match parseId s with
-                    | Some id -> Ok (Some id)
-                    | None -> Error "--resolved-by-workflow requires a positive workflow id"
-            if String.IsNullOrWhiteSpace title then
-                eprintfn "Usage: samay failures record --title <t> --description <d> --error <e> --attempt <a> [--project-id <id>] [--resolved-by-workflow <id>]"
-                return 2
-            else
-                match resolvedByResult with
-                | Error message ->
-                    eprintfn "Error: %s" message
-                    return 2
-                | Ok resolvedBy ->
-                    let! precheck =
-                        match resolvedBy with
-                        | None -> Task.FromResult (Ok ())
-                        | Some workflowId -> task {
-                            let! workflow = learning.GetWorkflowAsync(workflowId, CancellationToken.None)
-                            match workflow with
-                            | None -> return Error (sprintf "Workflow #%d not found" workflowId)
-                            | Some w when w.ProjectId <> projectId ->
-                                return Error (sprintf "Workflow #%d belongs to project '%s', not '%s'" workflowId w.ProjectId projectId)
-                            | Some _ -> return Ok ()
-                        }
-                    match precheck with
-                    | Error message ->
-                        eprintfn "Error: %s" message
-                        return 1
-                    | Ok () ->
-                        let f = {
-                            Id = 0L
-                            ProjectId = projectId
-                            Title = title
-                            Description = flagOpt "--description" p |> Option.defaultValue ""
-                            Error = flagOpt "--error" p |> Option.defaultValue ""
-                            Attempt = flagOpt "--attempt" p |> Option.defaultValue ""
-                            CreatedAt = DateTimeOffset.UtcNow
-                            ResolvedByWorkflowId = resolvedBy
-                        }
-                        let! saved = learning.RecordFailureAsync(f, CancellationToken.None)
-                        if hasFlag "--json" p then printResultJson (box saved)
-                        else
-                            match resolvedBy with
-                            | Some workflowId -> printfn "Recorded failure #%d: %s and linked workflow #%d" saved.Id saved.Title workflowId
-                            | None -> printfn "Recorded failure #%d: %s" saved.Id saved.Title
-                        return 0
+            return! recordFailure p learning
         | _ ->
             eprintfn "Usage: samay failures <search|list|record|get|delete|link> ..."
             return 2
@@ -877,71 +908,74 @@ let private runBackup (p: ParsedArgs) : Task<int> = task {
 
 // ---------------------------------------------------------------- doctor / init
 
+let private printHealth (p: ParsedArgs) (config: SamayConfig) (embedder: IEmbeddingClient) (stats: ProjectStats) : unit =
+    let settingsPath =
+        flagOpt "--settings" p
+        |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
+        |> Path.GetFullPath
+    let hookInstalled = ClaudeCodeHooks.isClaudeHookInstalled settingsPath (hookCommand p)
+    let claudeRecall = ClaudeCodeHooks.isClaudeRecallInstalled settingsPath (hookCommand p)
+    let openCodeRecall = OpenCodePlugin.isInstalled (pluginsDir p)
+    let embeddingDesc =
+        match config.Embeddings with
+        | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("local", StringComparison.OrdinalIgnoreCase) ->
+            sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
+        | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("hash", StringComparison.OrdinalIgnoreCase) ->
+            sprintf "built-in hash embedder (%d dims, offline)" embedder.Dimensions
+        | Some e -> sprintf "http %s (%s)" e.BaseUrl e.Model
+        | None -> sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
+    let toolNames =
+        Samay.Tools.DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell
+        |> List.map (fun tool -> tool.Schema.Name)
+    if hasFlag "--json" p then
+        let report = JsonObject()
+        report.["dataDir"] <- JsonValue.Create(config.DataDir)
+        report.["dbPath"] <- JsonValue.Create(config.DbPath)
+        report.["databaseOk"] <- JsonValue.Create(true)
+        report.["offline"] <- JsonValue.Create(config.Offline)
+        let provider = JsonObject()
+        provider.["kind"] <- JsonValue.Create(config.Provider.Kind)
+        provider.["baseUrl"] <- JsonValue.Create(config.Provider.BaseUrl)
+        provider.["model"] <- JsonValue.Create(config.Provider.Model)
+        report.["provider"] <- provider
+        report.["embeddings"] <- JsonValue.Create(embeddingDesc)
+        report.["hookInstalled"] <- JsonValue.Create(hookInstalled)
+        report.["hookSettingsPath"] <- JsonValue.Create(settingsPath)
+        report.["hookCommand"] <- JsonValue.Create(hookCommand p)
+        let recall = JsonObject()
+        recall.["enabled"] <- JsonValue.Create(config.Recall.Enabled)
+        recall.["claudeCode"] <- JsonValue.Create(claudeRecall)
+        recall.["openCode"] <- JsonValue.Create(openCodeRecall)
+        report.["recall"] <- recall
+        report.["stats"] <- JsonSerializer.SerializeToNode(stats, Config.jsonOptions)
+        let tools = JsonArray()
+        for name in toolNames do tools.Add(JsonValue.Create(name))
+        report.["tools"] <- tools
+        printResultJson (box report)
+    else
+        printfn "Samay doctor"
+        printfn "  data dir   : %s" config.DataDir
+        printfn "  database   : %s (ok, reachable)" config.DbPath
+        printfn "  memories   : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
+        printfn "  failures   : %d (%d repeated, %d linked)" stats.Failures stats.RepeatedFailures stats.LinkedFailures
+        printfn "  workflows  : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
+        printfn "  offline    : %b" config.Offline
+        printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
+        printfn "  embeddings : %s" embeddingDesc
+        printfn "  claude hook: %s (%s)" (if hookInstalled then "installed" else "not installed") settingsPath
+        printfn "  recall     : %s (Claude Code: %s, OpenCode: %s)"
+            (if config.Recall.Enabled then "on" else "off")
+            (if claudeRecall then "installed" else "not installed")
+            (if openCodeRecall then "installed" else "not installed")
+        printfn "  tools      : %s" (String.concat ", " toolNames)
+
 let private runDoctor (p: ParsedArgs) : Task<int> = task {
     try
         let config = loadConfig p
         let store, embedder = SamayAgent.createStore config
         let statsStore = store :> IStatsStore
         let! stats = statsStore.GetProjectStatsAsync(None, None, CancellationToken.None)
-        let settingsPath =
-            flagOpt "--settings" p
-            |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
-            |> Path.GetFullPath
-        let hookInstalled = ClaudeCodeHooks.isClaudeHookInstalled settingsPath (hookCommand p)
-        let claudeRecall = ClaudeCodeHooks.isClaudeRecallInstalled settingsPath (hookCommand p)
-        let openCodeRecall = OpenCodePlugin.isInstalled (pluginsDir p)
-        let embeddingDesc =
-            match config.Embeddings with
-            | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("local", StringComparison.OrdinalIgnoreCase) ->
-                sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
-            | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("hash", StringComparison.OrdinalIgnoreCase) ->
-                sprintf "built-in hash embedder (%d dims, offline)" embedder.Dimensions
-            | Some e -> sprintf "http %s (%s)" e.BaseUrl e.Model
-            | None -> sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
-        let toolNames =
-            Samay.Tools.DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell
-            |> List.map (fun tool -> tool.Schema.Name)
-        if hasFlag "--json" p then
-            let report = JsonObject()
-            report.["dataDir"] <- JsonValue.Create(config.DataDir)
-            report.["dbPath"] <- JsonValue.Create(config.DbPath)
-            report.["databaseOk"] <- JsonValue.Create(true)
-            report.["offline"] <- JsonValue.Create(config.Offline)
-            let provider = JsonObject()
-            provider.["kind"] <- JsonValue.Create(config.Provider.Kind)
-            provider.["baseUrl"] <- JsonValue.Create(config.Provider.BaseUrl)
-            provider.["model"] <- JsonValue.Create(config.Provider.Model)
-            report.["provider"] <- provider
-            report.["embeddings"] <- JsonValue.Create(embeddingDesc)
-            report.["hookInstalled"] <- JsonValue.Create(hookInstalled)
-            report.["hookSettingsPath"] <- JsonValue.Create(settingsPath)
-            report.["hookCommand"] <- JsonValue.Create(hookCommand p)
-            let recall = JsonObject()
-            recall.["enabled"] <- JsonValue.Create(config.Recall.Enabled)
-            recall.["claudeCode"] <- JsonValue.Create(claudeRecall)
-            recall.["openCode"] <- JsonValue.Create(openCodeRecall)
-            report.["recall"] <- recall
-            report.["stats"] <- JsonSerializer.SerializeToNode(stats, Config.jsonOptions)
-            let tools = JsonArray()
-            for name in toolNames do tools.Add(JsonValue.Create(name))
-            report.["tools"] <- tools
-            printResultJson (box report)
-        else
-            printfn "Samay doctor"
-            printfn "  data dir   : %s" config.DataDir
-            printfn "  database   : %s (ok, reachable)" config.DbPath
-            printfn "  memories   : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
-            printfn "  failures   : %d (%d repeated, %d linked)" stats.Failures stats.RepeatedFailures stats.LinkedFailures
-            printfn "  workflows  : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
-            printfn "  offline    : %b" config.Offline
-            printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
-            printfn "  embeddings : %s" embeddingDesc
-            printfn "  claude hook: %s (%s)" (if hookInstalled then "installed" else "not installed") settingsPath
-            printfn "  recall     : %s (Claude Code: %s, OpenCode: %s)"
-                (if config.Recall.Enabled then "on" else "off")
-                (if claudeRecall then "installed" else "not installed")
-                (if openCodeRecall then "installed" else "not installed")
-            printfn "  tools      : %s" (String.concat ", " toolNames)
+        printHealth p config embedder stats
         return 0
     with ex ->
         eprintfn "Doctor failed: %s" ex.Message
@@ -958,9 +992,20 @@ let private runInit (p: ParsedArgs) : Task<int> = task {
     return 0
 }
 
+/// Print every character as it is stored: as UTF-8 to a file or another program, and as Unicode in a Windows console.
+let private useUnicodeOutput () =
+    // With this encoding .NET writes UTF-16 to the console and leaves the console's own code page alone.
+    if OperatingSystem.IsWindows() && not (Console.IsOutputRedirected && Console.IsErrorRedirected) then
+        try Console.OutputEncoding <- Text.Encoding.Unicode
+        with :? IOException -> ()
+    let utf8 (stream: Stream) = new StreamWriter(stream, Text.UTF8Encoding false, AutoFlush = true)
+    if Console.IsOutputRedirected then Console.SetOut(utf8 (Console.OpenStandardOutput()))
+    if Console.IsErrorRedirected then Console.SetError(utf8 (Console.OpenStandardError()))
+
 [<EntryPoint>]
 let main argv =
     try
+        useUnicodeOutput ()
         let p = parseArgs argv
         let command = p.Positionals |> List.tryHead |> Option.defaultValue ""
         let rest = if p.Positionals.IsEmpty then [] else p.Positionals.Tail

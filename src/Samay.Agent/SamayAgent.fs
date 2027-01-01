@@ -46,6 +46,8 @@ type SamayAgent(
             Learning = Some learning
             Audit = Some audit
             Settings = config.Agent
+            Temperature = config.Provider.Temperature
+            MaxTokens = config.Provider.MaxTokens |> Option.filter (fun tokens -> tokens > 0)
         }
         AgentLoop.runAsync deps request onStep ct
 

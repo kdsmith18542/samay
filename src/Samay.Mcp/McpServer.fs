@@ -166,6 +166,10 @@ type McpServer(tools: McpTool list, ?serverName: string, ?serverVersion: string)
                 | None -> ()
     }
 
-    /// Convenience runner using Console stdin/stdout (stdout is reserved for the protocol).
-    member this.RunStdioAsync(?ct: CancellationToken) : Task<unit> =
-        this.RunAsync(Console.In, Console.Out, defaultArg ct CancellationToken.None)
+    /// Serve stdin and stdout, which are reserved for the protocol. MCP messages are UTF-8, whatever the console's encoding is.
+    member this.RunStdioAsync(?ct: CancellationToken) : Task<unit> = task {
+        let utf8 = Text.UTF8Encoding false
+        use input = new StreamReader(Console.OpenStandardInput(), utf8)
+        use output = new StreamWriter(Console.OpenStandardOutput(), utf8, NewLine = "\n")
+        do! this.RunAsync(input, output, defaultArg ct CancellationToken.None)
+    }

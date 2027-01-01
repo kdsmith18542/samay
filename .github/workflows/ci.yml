@@ -21,16 +21,16 @@ jobs:
           # in August 2027: by then, move this to an Apple silicon label.
           - os: macos-26-intel
           - os: windows-latest
-          # .NET 10, with only the .NET 10 SDK.
+          # .NET 10, with only the .NET 10 SDK: the version band that Linux distributions ship, and the newest one.
           - os: ubuntu-24.04
-            dotnet: 10.0.x
+            dotnet: 10.0.1xx
           - os: ubuntu-24.04-arm
             dotnet: 10.0.x
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Use only .NET 10
-        if: matrix.dotnet == '10.0.x'
+        if: matrix.dotnet
         run: |
           echo "DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet" >> "$GITHUB_ENV"
           echo "SamayTfm=net10.0" >> "$GITHUB_ENV"
@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Use only .NET 10
-        if: matrix.dotnet == '10.0.x'
+        if: matrix.dotnet
         run: echo "DOTNET_INSTALL_DIR=$RUNNER_TEMP/dotnet" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:

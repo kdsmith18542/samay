@@ -40,6 +40,10 @@ let runWith (environment: (string * string) list) (workingDir: string) (exe: str
     psi.RedirectStandardError <- true
     psi.RedirectStandardInput <- stdinText.IsSome
     psi.WorkingDirectory <- workingDir
+    let utf8 = Text.UTF8Encoding false
+    psi.StandardOutputEncoding <- utf8
+    psi.StandardErrorEncoding <- utf8
+    if stdinText.IsSome then psi.StandardInputEncoding <- utf8
     for arg in arguments do
         psi.ArgumentList.Add arg
     // Ignore any SAMAY_* variables from the calling environment so the checks are reproducible.
@@ -547,6 +551,38 @@ let checks () =
     if not (File.Exists mcpDb) then fail (sprintf "samay mcp did not create %s" mcpDb)
     ok "MCP tools/call stores, searches, bundles and summarizes a memory over stdio"
 
+    // Text in any script, when the system's own encoding isn't UTF-8. Windows consoles have such an encoding by
+    // default; on Linux and macOS the locale sets one.
+    let latin1 = [ "LC_ALL", "de_DE.ISO-8859-1" ]
+    let unicodeText = "Größe naïve café, база данных, 数据库, قاعدة, 🔒"
+    let unicodeDb = Path.Combine(tempRoot, "unicode.db")
+    let unicodeCommon = [ "--config"; configPath; "--db"; unicodeDb; "--project-id"; "unicode" ]
+    let unicodeRequest =
+        sprintf """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"unicode","title":"%s","description":"d","error":"%s","attempt":"docker build"}}}"""
+            unicodeText unicodeText
+    let code, out, err = runWith latin1 tempRoot toolPath [ "mcp"; "--config"; configPath; "--db"; unicodeDb ] (Some (unicodeRequest + "\n")) 60000
+    checkExit "samay mcp with other scripts" code out err
+    use unicodeReply = JsonDocument.Parse out
+    let unicodeContent = requireProp "samay mcp with other scripts" (requireProp "samay mcp with other scripts" unicodeReply.RootElement "result") "content"
+    checkContains "samay mcp with other scripts" unicodeText (propString unicodeContent.[0] "text")
+    for what, arguments in
+        [ "samay failures list", [ "failures"; "list" ]
+          "samay recall", [ "recall"; "docker build: " + unicodeText ] ] do
+        let code, out, err = runWith latin1 tempRoot toolPath (arguments @ unicodeCommon) None 60000
+        checkExit what code out err
+        checkContains what unicodeText out
+    let code, out, err = runWith latin1 tempRoot toolPath ([ "failures"; "get"; "1"; "--json" ] @ unicodeCommon) None 60000
+    checkExit "samay failures get --json with other scripts" code out err
+    use unicodeRecord = JsonDocument.Parse out
+    if propString unicodeRecord.RootElement "title" <> unicodeText then fail (sprintf "the stored title is %s" out)
+    ok "text in any script is stored and printed unchanged"
+
+    if not (OperatingSystem.IsWindows()) then
+        for path in [ configPath; unicodeDb; backupPath ] do
+            let mode = File.GetUnixFileMode path
+            if mode <> (UnixFileMode.UserRead ||| UnixFileMode.UserWrite) then fail (sprintf "%s has the permissions %A" path mode)
+        ok "the settings file, the database and its backup are for the current user only"
+
     let pingResponse = byId.[6]
     checkRpc "mcp ping" 6 pingResponse
     if (tryProp pingResponse "error").IsSome then fail (sprintf "mcp ping failed: %s" (pingResponse.GetRawText()))
@@ -619,10 +655,13 @@ let checks () =
                 context.Response.Close())
     let modelConfig = Path.Combine(tempRoot, "model.json")
     File.WriteAllText(modelConfig, sprintf """{"provider":{"baseUrl":"http://localhost:%d/v1"}}""" port)
-    let code, out, err = run gitDir toolPath [ "ask"; "which branch"; "--config"; modelConfig; "--db"; Path.Combine(tempRoot, "ask.db") ] None 60000
+    let settings = [ "SAMAY_TEMPERATURE", "0.7"; "SAMAY_MAX_TOKENS", "300" ]
+    let code, out, err = runWith settings gitDir toolPath [ "ask"; "which branch"; "--config"; modelConfig; "--db"; Path.Combine(tempRoot, "ask.db") ] None 60000
     checkExit "samay ask" code out err
     if not (model.Wait 10000) then fail "samay ask did not send the tool's result to the model"
     checkContains "the git tool's result" "samay-branch" toolResult
+    checkContains "samay ask with SAMAY_TEMPERATURE" "\"temperature\":0.7" toolResult
+    checkContains "samay ask with SAMAY_MAX_TOKENS" "\"max_tokens\":300" toolResult
     if File.Exists marker then fail "the git tool ran a file from the current folder"
     ok "the git tool runs the installed git, not a file in the current folder"
 

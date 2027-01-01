@@ -111,6 +111,58 @@ type ListDirTool() =
         }
 
 
+module private TextSearch =
+    let private filesUnder (full: string) : string list =
+        if File.Exists full then [ full ]
+        elif Directory.Exists full then
+            let rec walk (dir: string) (acc: ResizeArray<string>) =
+                try
+                    // Links are skipped: they can leave the workspace or loop.
+                    for f in Directory.EnumerateFiles dir do
+                        if isNull (FileInfo(f).LinkTarget) then acc.Add f
+                    for d in Directory.EnumerateDirectories dir do
+                        let name = Path.GetFileName d
+                        if not (ArgHelpers.skippedDirs.Contains name) && isNull (DirectoryInfo(d).LinkTarget) then walk d acc
+                with _ -> ()
+            let acc = ResizeArray<string>()
+            walk full acc
+            List.ofSeq acc
+        else []
+
+    let search (workspace: string) (query: string) (path: string) (full: string) (maxResults: int) : ToolResult =
+        let files = filesUnder full
+        if files.IsEmpty && not (Directory.Exists full || File.Exists full) then
+            { Output = sprintf "Path not found: %s" path; IsError = true }
+        else
+            let rootFull = Path.GetFullPath workspace
+            let results = ResizeArray<string>()
+            let mutable count = 0
+            for file in files do
+                if count < maxResults then
+                    try
+                        let info = FileInfo(file)
+                        if info.Length <= 1048576L then
+                            let text = File.ReadAllText(file)
+                            if not (text.Contains('\000')) then
+                                let lines = text.Split('\n')
+                                let mutable lineNo = 0
+                                while lineNo < lines.Length && count < maxResults do
+                                    lineNo <- lineNo + 1
+                                    let line = lines.[lineNo - 1]
+                                    if line.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 then
+                                        let rel =
+                                            try Path.GetRelativePath(rootFull, file).Replace('\\', '/') with _ -> file
+                                        let snippet =
+                                            let trimmed = line.Trim()
+                                            if trimmed.Length > 200 then trimmed.Substring(0, 200) + "..." else trimmed
+                                        results.Add(sprintf "%s:%d: %s" rel lineNo snippet)
+                                        count <- count + 1
+                    with _ -> ()
+            if results.Count = 0 then
+                { Output = sprintf "No matches for '%s' under %s" query path; IsError = false }
+            else
+                { Output = String.concat "\n" results; IsError = false }
+
 /// Literal, case-insensitive text search across workspace files.
 type SearchFilesTool() =
     interface ITool with
@@ -132,51 +184,5 @@ type SearchFilesTool() =
                 match Policy.resolvePath ctx.WorkingDirectory path with
                 | Error e -> return { Output = e; IsError = true }
                 | Ok full ->
-                    let files =
-                        if File.Exists full then [ full ]
-                        elif Directory.Exists full then
-                            let rec walk (dir: string) (acc: ResizeArray<string>) =
-                                try
-                                    // Links are skipped: they can leave the workspace or loop.
-                                    for f in Directory.EnumerateFiles dir do
-                                        if isNull (FileInfo(f).LinkTarget) then acc.Add f
-                                    for d in Directory.EnumerateDirectories dir do
-                                        let name = Path.GetFileName d
-                                        if not (ArgHelpers.skippedDirs.Contains name) && isNull (DirectoryInfo(d).LinkTarget) then walk d acc
-                                with _ -> ()
-                            let acc = ResizeArray<string>()
-                            walk full acc
-                            List.ofSeq acc
-                        else []
-                    if files.IsEmpty && not (Directory.Exists full || File.Exists full) then
-                        return { Output = sprintf "Path not found: %s" path; IsError = true }
-                    else
-                        let rootFull = Path.GetFullPath ctx.WorkingDirectory
-                        let results = ResizeArray<string>()
-                        let mutable count = 0
-                        for file in files do
-                            if count < maxResults then
-                                try
-                                    let info = FileInfo(file)
-                                    if info.Length <= 1048576L then
-                                        let text = File.ReadAllText(file)
-                                        if not (text.Contains('\000')) then
-                                            let lines = text.Split('\n')
-                                            let mutable lineNo = 0
-                                            while lineNo < lines.Length && count < maxResults do
-                                                lineNo <- lineNo + 1
-                                                let line = lines.[lineNo - 1]
-                                                if line.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 then
-                                                    let rel =
-                                                        try Path.GetRelativePath(rootFull, file).Replace('\\', '/') with _ -> file
-                                                    let snippet =
-                                                        let trimmed = line.Trim()
-                                                        if trimmed.Length > 200 then trimmed.Substring(0, 200) + "..." else trimmed
-                                                    results.Add(sprintf "%s:%d: %s" rel lineNo snippet)
-                                                    count <- count + 1
-                                with _ -> ()
-                        if results.Count = 0 then
-                            return { Output = sprintf "No matches for '%s' under %s" query path; IsError = false }
-                        else
-                            return { Output = String.concat "\n" results; IsError = false }
+                    return TextSearch.search ctx.WorkingDirectory query path full maxResults
         }

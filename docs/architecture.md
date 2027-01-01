@@ -1,6 +1,6 @@
 # Architecture
 
-Every library depends only on `Samay.Core`, which knows nothing about SQLite or HTTP. `Samay.Agent` puts them together, and `Samay.Cli` runs the agent and the MCP server.
+`Samay.Core` knows nothing about SQLite or HTTP. `Samay.Memory`, `Samay.Providers`, `Samay.Tools` and `Samay.Mcp` depend only on it. `Samay.Agent` puts them together, and `Samay.Cli` runs the agent and the MCP server.
 
 | Library | What it does |
 | --- | --- |
@@ -9,7 +9,7 @@ Every library depends only on `Samay.Core`, which knows nothing about SQLite or 
 | `Samay.Providers` | clients for OpenAI-compatible servers, Anthropic and embeddings, and a mock for tests |
 | `Samay.Tools` | file, read-only git and shell tools, and a code scan |
 | `Samay.Agent` | builds an agent from the settings; memory tools, capture hooks, automatic recall and the folder indexer |
-| `Samay.Mcp` | the MCP server: JSON-RPC 2.0, one message per line, over stdin and stdout |
+| `Samay.Mcp` | the MCP server: JSON-RPC 2.0, one UTF-8 message per line, over stdin and stdout |
 
 ## Data
 
@@ -39,6 +39,7 @@ A new run replaces changed entries and removes those of deleted files, in one tr
 - `samay hook claude` reads one Claude Code hook event from stdin and records failed shell commands as failures. `samay hook install claude` adds the hook to Claude Code's settings.
 - For a prompt event, the same command returns the notes that fit the prompt. The OpenCode plugin runs `samay recall` for that.
 - Common secrets are redacted before memories, workflows, failures and audit events are stored.
+- On Linux and macOS, `PrivateFiles` creates the database, backups and the settings file for the current user only, and takes away other users' access to existing ones.
 - File tools resolve symbolic links first, and refuse paths outside the workspace.
 - The git tool needs git 2.31 or later. It ignores the programs that a repository names in its own settings, such as filters, hooks, external diffs and file watchers, and doesn't look for changes inside submodules or download missing objects. Filters from the user's own git settings still run.
 - The git tool shows only the files and history of the repository that the folder belongs to. It stops with a message when a repository relies on files outside its own folder, such as objects borrowed from another clone. Linked worktrees and submodules work. Git's error messages are replaced with fixed ones.

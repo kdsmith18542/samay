@@ -33,6 +33,7 @@ For example:
 These limits are known and documented, so they aren't vulnerabilities by themselves:
 
 - Shell commands aren't sandboxed once `--allow-shell` is given.
+- On Linux and macOS, Samay takes away other users' access to the database, its backups and a settings file with an API key. On Windows, files have the permissions of the folder they are in: your user folder is private by default, other folders may not be. Administrators can read the files on every system.
 - An MCP server started without `--project` or `--project-id` serves every project, and so does the command line. All projects share one database file, which any program running as you can read.
 - The git tool runs programs from your own git settings, such as Git LFS filters.
 - Text in prompts, files and repositories can influence an agent. The tool permissions are the boundary.

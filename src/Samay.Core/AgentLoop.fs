@@ -127,6 +127,9 @@ module AgentLoop =
         Learning: ILearningStore option
         Audit: IAuditLog option
         Settings: AgentSettings
+        Temperature: float
+        /// The longest answer in tokens. None leaves it to the model server.
+        MaxTokens: int option
     }
 
     let private audit (deps: AgentLoopDeps) (projectId: string) (action: string) (resource: string) (outcome: string) (detail: string) =
@@ -221,8 +224,8 @@ module AgentLoop =
                     deps.Llm.CompleteAsync(
                         { Messages = List.ofSeq messages
                           Tools = deps.Tools.Schemas
-                          Temperature = 0.2
-                          MaxTokens = None },
+                          Temperature = deps.Temperature
+                          MaxTokens = deps.MaxTokens },
                         ct)
                 let content = if isNull completion.Content then "" else completion.Content
                 match tryParseToolCall content with
