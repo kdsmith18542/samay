@@ -337,6 +337,30 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             return List.ofSeq results
         }
 
+        member _.RecentExcludingKindsAsync(projectId, excludeKinds, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 20
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let clauses = ResizeArray<string>()
+            if projectId.IsSome then clauses.Add "ProjectId = $project"
+            for index, kind in List.indexed (List.distinct excludeKinds) do
+                let name = sprintf "$kind%d" index
+                clauses.Add (sprintf "Kind <> %s" name)
+                cmd.Parameters.AddWithValue(name, kind) |> ignore
+            let where = if clauses.Count > 0 then " WHERE " + String.concat " AND " clauses else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt FROM memories" + where + " ORDER BY CreatedAt DESC LIMIT $limit"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let results = ResizeArray<MemoryRecord>()
+            while reader.Read() do
+                results.Add(readMemory reader)
+            return List.ofSeq results
+        }
+
         member _.DeleteAsync(id, ct) = task {
             ensureInitialized ()
             use conn = openConn ()
@@ -616,6 +640,96 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             | _ ->
                 tx.Rollback()
                 return false
+        }
+
+    // -------------------- IStatsStore --------------------
+
+    interface IStatsStore with
+        member this.GetProjectStatsAsync(projectId, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            let count (sql: string) = task {
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <- sql
+                match projectId with
+                | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+                | None -> ()
+                let! value = cmd.ExecuteScalarAsync(ct)
+                return Convert.ToInt32(value, Globalization.CultureInfo.InvariantCulture)
+            }
+            let projectWhere = if projectId.IsSome then " WHERE ProjectId = $project" else ""
+            let! memories = count ("SELECT COUNT(*) FROM memories" + projectWhere)
+            let indexWhere =
+                if projectId.IsSome then
+                    " WHERE ProjectId = $project AND Kind IN ('project-index', 'code-chunk', 'doc-chunk')"
+                else
+                    " WHERE Kind IN ('project-index', 'code-chunk', 'doc-chunk')"
+            let! indexEntries = count ("SELECT COUNT(*) FROM memories" + indexWhere)
+            let! failures = count ("SELECT COUNT(*) FROM failures" + projectWhere)
+            let linkedWhere =
+                if projectId.IsSome then " WHERE ProjectId = $project AND ResolvedByWorkflowId IS NOT NULL"
+                else " WHERE ResolvedByWorkflowId IS NOT NULL"
+            let! linkedFailures = count ("SELECT COUNT(*) FROM failures" + linkedWhere)
+            let! workflows = count ("SELECT COUNT(*) FROM workflows" + projectWhere)
+            let verifiedWhere =
+                if projectId.IsSome then " WHERE ProjectId = $project AND Verified <> 0 AND Evidence <> ''"
+                else " WHERE Verified <> 0 AND Evidence <> ''"
+            let! verifiedWorkflows = count ("SELECT COUNT(*) FROM workflows" + verifiedWhere)
+
+            let! failureRows = task {
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <-
+                    "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId, Embedding FROM failures"
+                    + projectWhere
+                    + " ORDER BY Id ASC"
+                match projectId with
+                | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+                | None -> ()
+                use! reader = cmd.ExecuteReaderAsync(ct)
+                let rows = ResizeArray<FailureRecord * float32 array>()
+                while reader.Read() do
+                    let failure = readFailure reader
+                    let embedding = if reader.IsDBNull 8 then [||] else decodeEmbedding (reader.GetFieldValue<byte[]>(8))
+                    rows.Add(failure, embedding)
+                return List.ofSeq rows
+            }
+            let expectedDim = embedder.Dimensions
+            let prepared = ResizeArray<FailureRecord * float32 array>()
+            for failure, embedding in failureRows do
+                let! vector = task {
+                    if embedding.Length > 0 && embedding.Length = expectedDim then
+                        return embedding
+                    else
+                        return! this.EmbedOneAsync(failureEmbeddingText failure, ct)
+                }
+                prepared.Add(failure, vector)
+            let items = prepared.ToArray()
+            let mutable repeated = 0
+            for i in 1 .. items.Length - 1 do
+                let failure, vector = items.[i]
+                if vector.Length > 0 then
+                    let mutable isRepeat = false
+                    let mutable j = 0
+                    while not isRepeat && j < i do
+                        let previous, previousVector = items.[j]
+                        if previous.ProjectId = failure.ProjectId
+                           && previousVector.Length = vector.Length
+                           && Vectors.cosine vector previousVector >= 0.8 then
+                            isRepeat <- true
+                        j <- j + 1
+                    if isRepeat then repeated <- repeated + 1
+            return {
+                ProjectId = projectId
+                Memories = memories
+                Notes = memories - indexEntries
+                IndexEntries = indexEntries
+                Failures = failures
+                RepeatedFailures = repeated
+                RepeatRate = if failures = 0 then 0.0 else float repeated / float failures
+                LinkedFailures = linkedFailures
+                Workflows = workflows
+                VerifiedWorkflows = verifiedWorkflows
+            }
         }
 
     // -------------------- IAuditLog --------------------

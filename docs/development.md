@@ -63,6 +63,10 @@ dotnet fsi tests/tool-test.fsx artifacts/tool/samay
 dotnet tool uninstall Samay.Cli --tool-path artifacts/tool
 ```
 
+## Releases
+
+Pushing a tag that matches the version in `Directory.Build.props`, such as `v0.1.0`, runs `.github/workflows/release.yml`. It builds self-contained single-file binaries for Linux, macOS and Windows on x64 and Arm64, checksums them and attaches them to a GitHub release.
+
 ## Known issues
 
-After `samay index`, `samay memory recent` and the `memory_recent` tool mostly list index entries, because they are the newest records.
+None at the moment.

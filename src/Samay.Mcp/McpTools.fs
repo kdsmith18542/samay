@@ -27,6 +27,10 @@ module McpTools =
         | true, v -> Some v
         | _ -> None
 
+    let private isTrue (s: string) =
+        let trimmed = s.Trim()
+        trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) || trimmed = "1"
+
     let private splitTags (s: string) =
         s.Split([| ','; ';' |], StringSplitOptions.RemoveEmptyEntries)
         |> Array.map (fun x -> x.Trim())
@@ -49,8 +53,8 @@ module McpTools =
     let private ok (text: string) = { Output = text; IsError = false }
     let private fail (text: string) = { Output = text; IsError = true }
 
-    /// Build the MCP tool list backed by the given memory and learning stores.
-    let create (memory: IMemoryStore) (learning: ILearningStore) : McpTool list =
+    /// Build the MCP tool list backed by the given memory, learning and stats stores.
+    let create (memory: IMemoryStore) (learning: ILearningStore) (stats: IStatsStore) : McpTool list =
         [
             {
                 Schema = {
@@ -111,15 +115,19 @@ module McpTools =
             {
                 Schema = {
                     Name = "memory_recent"
-                    Description = "List the most recently stored memories."
+                    Description = "List the most recently stored memories. Indexed files and chunks are left out unless includeIndex is true."
                     Parameters = [
                         p "projectId" "string" "Restrict to a project" false
                         p "limit" "integer" "Max results (default 10, max 100)" false
+                        p "includeIndex" "boolean" "Include indexed files and chunks (default false)" false
                     ]
                 }
                 Handler = fun args ct -> task {
                     let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
-                    let! records = memory.RecentAsync(projectId, limitOf "limit" 10 100 args, ct)
+                    let includeIndex = Map.tryFind "includeIndex" args |> Option.exists isTrue
+                    let! records =
+                        if includeIndex then memory.RecentAsync(projectId, limitOf "limit" 10 100 args, ct)
+                        else memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limitOf "limit" 10 100 args, ct)
                     if records.IsEmpty then return ok "No memories stored yet."
                     else return ok (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")
                 }
@@ -336,6 +344,28 @@ module McpTools =
                         let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning failures ct
                         return ok (Formatting.formatContextWithSolutions hits workflows withSolutions)
                     | _ -> return fail "project_context requires 'projectId' and 'query'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "project_stats"
+                    Description = "Summarize memories, failed attempts, repeated failures, linked solutions and workflows for a project or all projects."
+                    Parameters = [
+                        p "projectId" "string" "Project identifier (omit for all projects)" false
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
+                    let! summary = stats.GetProjectStatsAsync(projectId, ct)
+                    let scope =
+                        match summary.ProjectId with
+                        | Some id -> sprintf "project=%s" id
+                        | None -> "project=all"
+                    return
+                        ok (
+                            sprintf "%s memories=%d notes=%d index_entries=%d failures=%d repeated_failures=%d repeat_rate=%.2f linked_failures=%d workflows=%d verified_workflows=%d"
+                                scope summary.Memories summary.Notes summary.IndexEntries summary.Failures
+                                summary.RepeatedFailures summary.RepeatRate summary.LinkedFailures summary.Workflows summary.VerifiedWorkflows)
                 }
             }
         ]

@@ -38,6 +38,16 @@ type ToolResult = {
     IsError: bool
 }
 
+/// Kinds used by the folder indexer.
+module MemoryKinds =
+    [<Literal>]
+    let ProjectIndex = "project-index"
+    [<Literal>]
+    let CodeChunk = "code-chunk"
+    [<Literal>]
+    let DocChunk = "doc-chunk"
+    let indexKinds = [ ProjectIndex; CodeChunk; DocChunk ]
+
 /// A durable unit of project knowledge stored in the Samay Brain.
 [<CLIMutable>]
 type MemoryRecord = {
@@ -94,6 +104,21 @@ type FailureRecord = {
     CreatedAt: DateTimeOffset
     /// The workflow that solved this failure, once one has been recorded.
     ResolvedByWorkflowId: int64 option
+}
+
+/// Summary of everything Samay has stored for a project (or for all projects).
+[<CLIMutable>]
+type ProjectStats = {
+    ProjectId: string option
+    Memories: int
+    Notes: int
+    IndexEntries: int
+    Failures: int
+    RepeatedFailures: int
+    RepeatRate: float
+    LinkedFailures: int
+    Workflows: int
+    VerifiedWorkflows: int
 }
 
 /// Audit trail entry.

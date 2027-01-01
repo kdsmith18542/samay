@@ -51,6 +51,20 @@ let ``stored memories can be fetched, listed and deleted`` () : Task = task {
 }
 
 [<Fact>]
+let ``recent memories can exclude index entries`` () : Task = task {
+    let store, _ = mkStore ()
+    let memoryStore = store :> IMemoryStore
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "Meeting note" "Keep this note visible.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "project-index" "src/a.fs" "module A", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "code-chunk" "src/a.fs [lines 1-2]" "module A", CancellationToken.None)
+    let! all = memoryStore.RecentAsync(Some "p1", 10, CancellationToken.None)
+    Assert.Equal(3, all.Length)
+    let! notes = memoryStore.RecentExcludingKindsAsync(Some "p1", MemoryKinds.indexKinds, 10, CancellationToken.None)
+    Assert.Equal(1, notes.Length)
+    Assert.Equal("Meeting note", notes.Head.Title)
+}
+
+[<Fact>]
 let ``search ranks the most relevant memory first`` () : Task = task {
     let store, _ = mkStore ()
     let memoryStore = store :> IMemoryStore
@@ -305,6 +319,37 @@ let ``failures stored before embeddings existed are still searched by meaning`` 
     let! hits = learning.SearchFailuresAsync("why can't sqlite write concurrently", Some "p1", 5, CancellationToken.None)
     Assert.NotEmpty hits
     Assert.Equal(stored.Id, hits.Head.Id)
+}
+
+[<Fact>]
+let ``project stats count memories, repeats, links and verified workflows`` () : Task = task {
+    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let memoryStore = store :> IMemoryStore
+    let learning = store :> ILearningStore
+    let statsStore = store :> IStatsStore
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "Meeting note" "Keep this note visible.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "project-index" "src/a.fs" "module A", CancellationToken.None)
+    let! first = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "Upgrade React" "Fix hydration in the header" "Text content mismatch" "npm install react@latest", CancellationToken.None)
+    let! proven = learning.RecordWorkflowAsync(workflow "tests pass", CancellationToken.None)
+    let! _ = learning.RecordWorkflowAsync(workflow "  ", CancellationToken.None)
+    let! linked = learning.LinkFailureToWorkflowAsync(first.Id, proven.Id, CancellationToken.None)
+    Assert.True(linked)
+    let! stats = statsStore.GetProjectStatsAsync(Some "p1", CancellationToken.None)
+    Assert.Equal(Some "p1", stats.ProjectId)
+    Assert.Equal(2, stats.Memories)
+    Assert.Equal(1, stats.Notes)
+    Assert.Equal(1, stats.IndexEntries)
+    Assert.Equal(3, stats.Failures)
+    Assert.Equal(1, stats.RepeatedFailures)
+    Assert.InRange(stats.RepeatRate, 0.32, 0.34)
+    Assert.Equal(1, stats.LinkedFailures)
+    Assert.Equal(2, stats.Workflows)
+    Assert.Equal(1, stats.VerifiedWorkflows)
+    let! all = statsStore.GetProjectStatsAsync(None, CancellationToken.None)
+    Assert.Equal(None, all.ProjectId)
+    Assert.Equal(3, all.Failures)
 }
 
 [<Fact>]

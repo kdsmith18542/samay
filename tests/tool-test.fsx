@@ -121,7 +121,7 @@ let checks () =
 
     let code, out, err = run tempRoot toolPath [ "--help" ] None 30000
     checkExit "samay --help" code out err
-    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "index"; "hook"; "doctor"; "init" ] do
+    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "stats"; "index"; "hook"; "doctor"; "init" ] do
         checkContains "samay --help" command out
     ok "samay --help lists the documented commands"
 
@@ -226,6 +226,17 @@ let checks () =
     checkContains "samay workflows record --resolves-failure" "linked failure #2" out
     ok "samay failures link and workflow --resolves-failure link a failure to its solution"
 
+    let code, out, err = run tempRoot toolPath (["stats"; "--json"] @ linkCommon) None 60000
+    checkExit "samay stats" code out err
+    checkContains "samay stats" "\"projectId\": \"linkp\"" out
+    checkContains "samay stats" "\"failures\": 2" out
+    checkContains "samay stats" "\"linkedFailures\": 2" out
+    checkContains "samay stats" "\"workflows\": 2" out
+    let code, out, err = run tempRoot toolPath (["stats"] @ linkCommon) None 60000
+    checkExit "samay stats text" code out err
+    checkContains "samay stats text" "Samay stats for project 'linkp'" out
+    ok "samay stats summarizes memories, failures, repeats and workflows"
+
     let settingsPath = Path.Combine(tempRoot, "claude-settings.json")
     File.WriteAllText(settingsPath, """{"theme":"dark"}""")
     let code, out, err =
@@ -262,7 +273,11 @@ let checks () =
     let walrusResults = indexed [ "memory"; "search"; "walrus" ]
     if walrusResults.Contains("old.md", StringComparison.Ordinal) || walrusResults.Contains("The walrus setting is enabled", StringComparison.Ordinal) then
         fail "samay index kept the text of a deleted file"
-    ok "samay index covers whole documents and drops deleted files"
+    let recentNotes = indexed [ "memory"; "recent" ]
+    if recentNotes.Trim() <> "[]" then
+        fail (sprintf "samay memory recent listed index entries by default: %s" recentNotes)
+    checkContains "samay memory recent --include-index" "guide.md" (indexed [ "memory"; "recent"; "--include-index" ])
+    ok "samay index covers whole documents, drops deleted files and stays out of memory recent"
 
     // 4. MCP over stdio.
     let mcpDb = Path.Combine(tempRoot, "mcp.db")
@@ -275,7 +290,8 @@ let checks () =
           """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"project_context","arguments":{"projectId":"conformance","query":"MCP conformance"}}}"""
           """{"jsonrpc":"2.0","id":6,"method":"ping"}"""
           """{"jsonrpc":"2.0","id":7,"method":"samay/no-such-method"}"""
-          """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}""" ]
+          """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}"""
+          """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"project_stats","arguments":{"projectId":"conformance"}}}""" ]
     let mcpInput = String.concat "\n" requests + "\n"
     let code, mcpOut, mcpErr =
         run tempRoot toolPath [ "mcp"; "--config"; configPath; "--db"; mcpDb; "--mock" ] (Some mcpInput) 60000
@@ -289,8 +305,8 @@ let checks () =
         mcpOut.Split('\n')
         |> Array.map (fun line -> line.TrimEnd('\r'))
         |> Array.filter (fun line -> line.Trim() <> "")
-    if lines.Length <> 8 then
-        fail (sprintf "samay mcp wrote %d stdout lines for 8 requests with ids, expected 8:\n%s" lines.Length mcpOut)
+    if lines.Length <> 9 then
+        fail (sprintf "samay mcp wrote %d stdout lines for 9 requests with ids, expected 9:\n%s" lines.Length mcpOut)
 
     let responses =
         lines
@@ -305,9 +321,9 @@ let checks () =
         responses
         |> Array.fold (fun (map: Map<int, JsonElement>) response ->
             match propInt response "id" with
-            | Some id when id >= 1 && id <= 8 && not (map.ContainsKey id) -> map.Add(id, response)
+            | Some id when id >= 1 && id <= 9 && not (map.ContainsKey id) -> map.Add(id, response)
             | _ -> fail (sprintf "samay mcp wrote an unexpected response: %s" (response.GetRawText()))) Map.empty
-    for id in 1..8 do
+    for id in 1..9 do
         if not (byId.ContainsKey id) then fail (sprintf "samay mcp did not answer request id %d" id)
 
     let initResponse = byId.[1]
@@ -332,10 +348,10 @@ let checks () =
         set [ "failure_record"; "failure_search"; "failure_link"; "failures_list"
               "workflow_record"; "workflow_search"
               "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"
-              "project_context" ]
+              "project_context"; "project_stats" ]
     if names <> expectedTools then
         fail (sprintf "MCP tools/list returned %A, expected %A" (names |> Set.toList) (expectedTools |> Set.toList))
-    ok "MCP tools/list exposes the twelve documented tools"
+    ok "MCP tools/list exposes the thirteen documented tools"
 
     let toolCallText (id: int) (what: string) =
         let response = byId.[id]
@@ -363,8 +379,11 @@ let checks () =
     checkContains "MCP tools/call memory_search" "MCP conformance" searchText
     let contextText = toolCallText 5 "MCP tools/call project_context"
     checkContains "MCP tools/call project_context" "MCP conformance" contextText
+    let statsText = toolCallText 9 "MCP tools/call project_stats"
+    checkContains "MCP tools/call project_stats" "project=conformance" statsText
+    checkContains "MCP tools/call project_stats" "memories=1" statsText
     if not (File.Exists mcpDb) then fail (sprintf "samay mcp did not create %s" mcpDb)
-    ok "MCP tools/call stores, searches and bundles a memory over stdio"
+    ok "MCP tools/call stores, searches, bundles and summarizes a memory over stdio"
 
     let pingResponse = byId.[6]
     checkRpc "mcp ping" 6 pingResponse

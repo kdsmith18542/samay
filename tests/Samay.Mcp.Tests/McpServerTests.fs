@@ -16,7 +16,7 @@ let private mkServer () =
     let store = SqliteMemoryStore(Path.Combine(dir, "samay.db"), HashEmbedder() :> IEmbeddingClient)
     let memory = store :> IMemoryStore
     memory.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
-    McpServer(McpTools.create memory (store :> ILearningStore))
+    McpServer(McpTools.create memory (store :> ILearningStore) (store :> IStatsStore))
 
 let private runSession (server: McpServer) (lines: string list) : JsonNode[] =
     let input = new StringReader(String.concat "\n" lines + "\n")
@@ -58,7 +58,7 @@ let ``initialize, tools/list and tools/call roundtrip over stdio framing`` () =
         listResp.["result"].["tools"].AsArray()
         |> Seq.map (fun t -> t.["name"].GetValue<string>())
         |> Set.ofSeq
-    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failure_link"; "failures_list"; "project_context" ] do
+    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failure_link"; "failures_list"; "project_context"; "project_stats" ] do
         Assert.Contains(expected, toolNames)
 
     let storeResp = findId responses 3
@@ -156,6 +156,42 @@ let ``workflow_record can link the failure it solved in the same call`` () =
         ]
     Assert.Contains("linked failure #1", toolText (findId responses 2))
     Assert.Contains("Solved by workflow #1", toolText (findId responses 3))
+
+[<Fact>]
+let ``memory_recent hides index entries unless includeIndex is true`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_store","arguments":{"projectId":"p1","title":"Meeting note","content":"Keep this note visible."}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_store","arguments":{"projectId":"p1","kind":"project-index","title":"src/main.fs","content":"module Main"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1"}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1","includeIndex":true}}}"""
+        ]
+    let defaultRecent = toolText (findId responses 3)
+    Assert.Contains("Meeting note", defaultRecent)
+    Assert.DoesNotContain("src/main.fs", defaultRecent)
+    let withIndex = toolText (findId responses 4)
+    Assert.Contains("Meeting note", withIndex)
+    Assert.Contains("src/main.fs", withIndex)
+
+[<Fact>]
+let ``project_stats reports failure, repeat and workflow counts`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Database locked","description":"Run migration","error":"SQLITE_BUSY","attempt":"sqlite3 migrate"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Database locked","description":"Run migration","error":"SQLITE_BUSY","attempt":"sqlite3 migrate"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workflow_record","arguments":{"projectId":"p1","title":"Enable WAL","description":"Fix lock","plan":"Set WAL","result":"Works","evidence":"tests pass"}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"project_stats","arguments":{"projectId":"p1"}}}"""
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"project_stats","arguments":{}}}"""
+        ]
+    let stats = toolText (findId responses 4)
+    Assert.Contains("project=p1", stats)
+    Assert.Contains("failures=2", stats)
+    Assert.Contains("repeated_failures=1", stats)
+    Assert.Contains("workflows=1", stats)
+    Assert.Contains("verified_workflows=1", stats)
+    Assert.Contains("project=all", toolText (findId responses 5))
 
 [<Fact>]
 let ``workflow_record reports whether evidence made it verified`` () =
