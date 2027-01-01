@@ -34,6 +34,9 @@ node_modules/
 legacy/product-d/samay-vscode-extension/out/
 *.vsix
 
+# Private notes, kept on this computer only
+/internal-docs/
+
 # IDE / OS
 .vs/
 .vscode/

@@ -98,7 +98,7 @@ The agent needs a model server with an OpenAI-compatible API, such as llama.cpp,
 | [Command-line reference](docs/command-line.md) | every command and setting of `samay`, and its JSON output |
 | [Architecture](docs/architecture.md) | the libraries, the data model, search and the MCP server |
 | [Offline installation](docs/offline.md) | installing on a machine without internet access |
-| [Plan](docs/plan.md) | what Samay is for, and its milestones |
+| [Plan](docs/plan.md) | what is done and what comes next |
 | [Development](docs/development.md) | building, testing and packaging |
 
 ## Security
