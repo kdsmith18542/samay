@@ -10,6 +10,7 @@ Samay is an MCP server for Claude Code, OpenCode, Cline and other MCP clients. A
 
 - **Failed attempts.** Record what didn't work and why, and search it before trying again. `samay ask` also injects matching failures and workflows into the agent's context automatically.
 - **Automatic capture.** A Claude Code hook records failed shell commands without the agent choosing to.
+- **Automatic recall.** In Claude Code and OpenCode, each prompt gets the past failures and workflows that fit it, without a tool call. Nothing is added when nothing fits.
 - **Secrets redacted.** Common keys, tokens and credential assignments are removed before anything is stored.
 - **Proven workflows.** A workflow counts as verified only when it comes with evidence, such as a test run or a commit. A failure can be linked to the workflow that solved it, and searches show that solution.
 - **Project notes and documents.** Store decisions, and index a folder of code and Markdown to search its full text.
@@ -71,13 +72,29 @@ The client then has these tools:
 | `memory_store`, `memory_search`, `memory_recent`, `memory_get`, `memory_delete` | project notes and decisions; `memory_recent` skips index entries unless asked |
 | `project_context`, `project_stats` | failed attempts, notes and workflows for a task, and counts including repeated failures |
 
-To record failed Claude Code shell commands automatically, install the hook:
+To record failed Claude Code shell commands and recall them automatically, install the hook:
 
 ```sh
 samay hook install claude
 ```
 
-It adds `PostToolUse` and `PostToolUseFailure` entries to `~/.claude/settings.json` and keeps any settings or hooks that are already there. The hook uses the folder name of the command's working directory as the project id, like `samay index` and `samay ask`.
+It adds `PostToolUse`, `PostToolUseFailure` and `UserPromptSubmit` entries to `~/.claude/settings.json` and keeps any settings or hooks that are already there. The hook uses the folder name of the command's working directory as the project id, like `samay index` and `samay ask`.
+
+### Automatic recall
+
+The same hook adds past failures and workflows that fit a prompt when you send it. In OpenCode 2, a plugin does this:
+
+```sh
+samay hook install opencode
+```
+
+At most three notes and 1,500 characters are added to a prompt. To see what a prompt would get, run `samay recall "the docker build fails"` in the project's folder. `SAMAY_RECALL=false` turns recall off; [Automatic recall](docs/command-line.md#automatic-recall) has the details.
+
+Recall searches only the project named after the open folder. Agents that record failures and workflows through MCP have to pass that name as `projectId`, so add a line to your `CLAUDE.md` or `AGENTS.md`:
+
+```text
+When you call samay tools, pass this folder's name as projectId.
+```
 
 The same memory is available from the shell:
 
@@ -118,6 +135,7 @@ The agent needs a model server with an OpenAI-compatible API, such as llama.cpp,
 
 - The built-in local embedder is a small static neural model. For larger or domain-specific embeddings, set `SAMAY_EMBEDDINGS_URL` to an embeddings server.
 - Failed commands are recorded automatically only through the Claude Code hook: other clients still have to call the tool.
+- Automatic recall compares words and meaning, so it can miss a note that fits or add one that doesn't help.
 - Secret redaction covers common token shapes and credential assignments and is best-effort.
 - Shell commands aren't sandboxed once `--allow-shell` is given. Shell commands and file writes are off by default.
 - At most 500 files are indexed unless `--max-files` is given, and files over 256 KB are skipped.

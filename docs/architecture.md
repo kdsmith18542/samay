@@ -8,7 +8,7 @@ Every library depends only on `Samay.Core`, which knows nothing about SQLite or 
 | `Samay.Memory` | stores everything in one SQLite file, searches it, and has the bundled offline neural embedder |
 | `Samay.Providers` | clients for OpenAI-compatible servers, Anthropic and embeddings, and a mock for tests |
 | `Samay.Tools` | file, read-only git and shell tools, and a code scan |
-| `Samay.Agent` | builds an agent from the settings; memory tools, capture hooks and the folder indexer |
+| `Samay.Agent` | builds an agent from the settings; memory tools, capture hooks, automatic recall and the folder indexer |
 | `Samay.Mcp` | the MCP server: JSON-RPC 2.0, one message per line, over stdin and stdout |
 
 ## Data
@@ -20,6 +20,7 @@ The tables are `memories`, `workflows`, `failures` and `audit_events`. Older dat
 - **Notes and documents** are scored by vector similarity and by how many of the query's words they contain.
 - **Failures and workflows** are scored by shared words and by vector similarity, just like notes and documents.
 - The built-in embedder is a small local neural model: static 64-dimension token embeddings distilled from `bge-base-en-v1.5` with Model2Vec. It runs on the CPU with no server or native library. An embeddings server replaces it, and the hash embedder remains available as a lexical baseline.
+- **Automatic recall** (`Samay.Memory.Recall`) is stricter than search: a failure or workflow has to share a distinctive word with the prompt and be similar to it. It always uses the built-in embedder and only reads the database. The tests check it with sample prompts that should and shouldn't get a note.
 - `Samay.Memory.RecallBenchmark` measures recall on reworded questions; the tests run it in CI for both the local neural and hash embedders.
 
 ## Indexing
@@ -36,6 +37,7 @@ A new run replaces changed entries and removes those of deleted files, in one tr
 ## Capture and safety
 
 - `samay hook claude` reads one Claude Code hook event from stdin and records failed shell commands as failures. `samay hook install claude` adds the hook to Claude Code's settings.
+- For a prompt event, the same command returns the notes that fit the prompt. The OpenCode plugin runs `samay recall` for that.
 - Common secrets are redacted before memories, workflows, failures and audit events are stored.
 - File tools resolve symbolic links first, and refuse paths outside the workspace.
 - Writing files and running shell commands must be turned on.

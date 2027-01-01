@@ -26,7 +26,8 @@ Commands:
   failures   Failed attempts: search <query> | list | record | get <id> | delete <id> | link <failure-id> --workflow <workflow-id>
   stats      Summarize memories, failures, repeated failures and workflows: stats [--project-id <id>] [--since 7d|2027-01-01]
   backup     Back up the SQLite database consistently: backup <path>
-  hook       Claude Code capture hooks: hook claude | hook install claude | hook uninstall claude | hook status claude
+  recall     Print the past failures and workflows that fit a prompt: recall <prompt> [--project <dir>]
+  hook       Capture and recall for coding agents: hook install|uninstall|status claude|opencode
   doctor     Validate configuration and storage
   init       Write a default config file
   version    Print version
@@ -40,7 +41,10 @@ Common options:
   --include-index      Include indexed files and chunks in memory recent
   --since <when>       Stats window: a date like 2027-01-01 or a duration like 7d
   --settings <path>    Claude Code settings file for hook install (default ~/.claude/settings.json)
-  --hook-command <cmd> Command stored in Claude Code hooks (default 'samay hook claude')
+  --hook-command <cmd> Command stored in Claude Code hooks (default 'samay hook claude'), or the program the
+                       OpenCode plugin runs (default 'samay')
+  --no-recall          Install only the capture hooks for Claude Code
+  --plugins-dir <dir>  OpenCode plugin folder (default ~/.config/opencode/plugins)
 
 Ask options:
   --project <dir>      Working directory for the agent (default: current directory)
@@ -55,7 +59,8 @@ Environment:
   SAMAY_DATA_DIR, SAMAY_DB_PATH, SAMAY_CONFIG, SAMAY_OFFLINE,
   SAMAY_PROVIDER_KIND, SAMAY_BASE_URL, SAMAY_MODEL, SAMAY_API_KEY,
   SAMAY_EMBEDDINGS_URL, SAMAY_EMBEDDINGS_MODEL, SAMAY_EMBEDDINGS_API_KEY,
-  SAMAY_ALLOW_WRITE, SAMAY_ALLOW_SHELL, SAMAY_MAX_STEPS
+  SAMAY_ALLOW_WRITE, SAMAY_ALLOW_SHELL, SAMAY_MAX_STEPS,
+  SAMAY_RECALL, SAMAY_RECALL_MAX_CHARS
 """
 
 type private ParsedArgs = {
@@ -70,12 +75,12 @@ let private parseArgs (argv: string[]) : ParsedArgs =
             "--kind"; "--tags"; "--limit"; "--importance"; "--evidence"
             "--title"; "--description"; "--plan"; "--result"; "--error"; "--attempt"
             "--query"; "--content"; "--max-files"; "--workflow"; "--resolves-failure"; "--settings"
-            "--since"; "--hook-command"; "--resolved-by-workflow"
+            "--since"; "--hook-command"; "--resolved-by-workflow"; "--plugins-dir"
         ]
     let boolFlags =
         set [
             "--mock"; "--json"; "--help"; "-h"; "--version"; "--verified"; "--no-verify"
-            "--allow-write"; "--allow-shell"; "--offline"; "--include-index"
+            "--allow-write"; "--allow-shell"; "--offline"; "--include-index"; "--no-recall"
         ]
     let flags = System.Collections.Generic.Dictionary<string, ResizeArray<string>>()
     let positionals = ResizeArray<string>()
@@ -181,12 +186,27 @@ let private runMcp (p: ParsedArgs) : Task<int> = task {
 
 // ---------------------------------------------------------------- hook
 
-let private runHookClaude (p: ParsedArgs) : Task<int> = task {
+/// Standard input as UTF-8, whatever the console's encoding is.
+let private readStdin () =
+    use reader = new StreamReader(Console.OpenStandardInput(), Text.UTF8Encoding false)
+    reader.ReadToEnd()
+
+/// Claude Code adds the output to the prompt. It is empty when nothing fits, and also when recall fails or is slow.
+let private runHookPrompt (p: ParsedArgs) (prompt: string) (cwd: string option) : Task<int> = task {
+    let! text =
+        AutomaticRecall.withinAsync AutomaticRecall.timeLimit (fun ct -> task {
+            let folders = List.choose id [ Option.ofObj (Environment.GetEnvironmentVariable "CLAUDE_PROJECT_DIR"); cwd ]
+            return! AutomaticRecall.findAsync (loadConfig p) (flagOpt "--project-id" p) folders prompt ct
+        })
+    if text <> "" then printfn "%s" (AutomaticRecall.claudeCodeOutput text)
+    return 0
+}
+
+let private runHookFailure (p: ParsedArgs) (payload: string) : Task<int> = task {
     try
         let config = loadConfig p
         let store, _embedder = SamayAgent.createStore config
         let learning = store :> ILearningStore
-        let payload = Console.In.ReadToEnd()
         let projectId =
             flagOpt "--project-id" p
             |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
@@ -205,6 +225,13 @@ let private runHookClaude (p: ParsedArgs) : Task<int> = task {
         return 1
 }
 
+let private runHookClaude (p: ParsedArgs) : Task<int> = task {
+    let payload = readStdin ()
+    match ClaudeCodeHooks.tryReadPrompt payload with
+    | Some (prompt, cwd) -> return! runHookPrompt p prompt cwd
+    | None -> return! runHookFailure p payload
+}
+
 let private hookCommand (p: ParsedArgs) =
     flagOpt "--hook-command" p
     |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
@@ -215,7 +242,7 @@ let private installClaudeHook (p: ParsedArgs) : int =
         flagOpt "--settings" p
         |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
         |> Path.GetFullPath
-    match ClaudeCodeHooks.installClaudeHook settingsPath (hookCommand p) with
+    match ClaudeCodeHooks.installClaudeHook settingsPath (hookCommand p) (not (hasFlag "--no-recall" p)) with
     | Ok true ->
         printfn "Installed Claude Code hooks in %s" settingsPath
         0
@@ -249,10 +276,49 @@ let private statusClaudeHook (p: ParsedArgs) : int =
         |> Path.GetFullPath
     if ClaudeCodeHooks.isClaudeHookInstalled settingsPath (hookCommand p) then
         printfn "Claude Code hooks are installed in %s" settingsPath
+        printfn "Automatic recall: %s"
+            (if ClaudeCodeHooks.isClaudeRecallInstalled settingsPath (hookCommand p) then "installed"
+             else "not installed (run: samay hook install claude)")
         0
     else
         printfn "Claude Code hooks are not installed in %s" settingsPath
         1
+
+let private pluginsDir (p: ParsedArgs) =
+    flagOpt "--plugins-dir" p |> Option.defaultValue (OpenCodePlugin.defaultPluginsDir ()) |> Path.GetFullPath
+
+let private installOpenCodePlugin (p: ParsedArgs) : int =
+    let dir = pluginsDir p
+    let program = flagOpt "--hook-command" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s)) |> Option.defaultValue "samay"
+    match OpenCodePlugin.install dir program with
+    | Ok true ->
+        printfn "Installed the OpenCode plugin in %s" dir
+        0
+    | Ok false ->
+        printfn "The OpenCode plugin is already installed in %s" dir
+        0
+    | Error message ->
+        eprintfn "Error: %s" message
+        1
+
+let private uninstallOpenCodePlugin (p: ParsedArgs) : int =
+    let dir = pluginsDir p
+    match OpenCodePlugin.uninstall dir with
+    | Ok true ->
+        printfn "Removed the OpenCode plugin from %s" dir
+        0
+    | Ok false ->
+        printfn "No OpenCode plugin found in %s" dir
+        0
+    | Error message ->
+        eprintfn "Error: %s" message
+        1
+
+let private statusOpenCodePlugin (p: ParsedArgs) : int =
+    let dir = pluginsDir p
+    let installed = OpenCodePlugin.isInstalled dir
+    printfn "The OpenCode plugin is %s in %s" (if installed then "installed" else "not installed") dir
+    if installed then 0 else 1
 
 let private runHook (p: ParsedArgs) : Task<int> = task {
     let sub = p.Positionals |> List.tryHead |> Option.defaultValue ""
@@ -262,9 +328,32 @@ let private runHook (p: ParsedArgs) : Task<int> = task {
     | "claude", "uninstall" :: _ | "uninstall", "claude" :: _ -> return uninstallClaudeHook p
     | "claude", "status" :: _ | "status", "claude" :: _ -> return statusClaudeHook p
     | "claude", _ -> return! runHookClaude p
+    | "install", "opencode" :: _ -> return installOpenCodePlugin p
+    | "uninstall", "opencode" :: _ -> return uninstallOpenCodePlugin p
+    | "status", "opencode" :: _ -> return statusOpenCodePlugin p
     | _ ->
-        eprintfn "Usage: samay hook claude | samay hook install claude | samay hook uninstall claude | samay hook status claude [--settings <path>] [--hook-command <cmd>]"
+        eprintfn "Usage: samay hook claude | samay hook install|uninstall|status claude [--no-recall] [--settings <path>] [--hook-command <cmd>] | samay hook install|uninstall|status opencode [--plugins-dir <dir>] [--hook-command <program>]"
         return 2
+}
+
+// ---------------------------------------------------------------- recall
+
+/// Print what is added to a prompt. The OpenCode plugin runs this with the prompt on stdin.
+let private runRecall (p: ParsedArgs) : Task<int> = task {
+    try
+        let prompt = if p.Positionals.IsEmpty then readStdin () else String.concat " " p.Positionals
+        let folder = flagOpt "--project" p |> Option.defaultValue (Directory.GetCurrentDirectory()) |> Path.GetFullPath
+        let config = loadConfig p
+        let! text = AutomaticRecall.findAsync config (flagOpt "--project-id" p) [ folder ] prompt CancellationToken.None
+        if text <> "" then
+            use output = Console.OpenStandardOutput()
+            output.Write(ReadOnlySpan(Text.Encoding.UTF8.GetBytes(text + "\n")))
+        elif not config.Recall.Enabled then eprintfn "Automatic recall is turned off."
+        else eprintfn "No past failures or workflows fit this prompt."
+        return 0
+    with ex ->
+        eprintfn "Error: %s" ex.Message
+        return 1
 }
 
 // ---------------------------------------------------------------- ask
@@ -776,6 +865,8 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
             |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
             |> Path.GetFullPath
         let hookInstalled = ClaudeCodeHooks.isClaudeHookInstalled settingsPath (hookCommand p)
+        let claudeRecall = ClaudeCodeHooks.isClaudeRecallInstalled settingsPath (hookCommand p)
+        let openCodeRecall = OpenCodePlugin.isInstalled (pluginsDir p)
         let embeddingDesc =
             match config.Embeddings with
             | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("local", StringComparison.OrdinalIgnoreCase) ->
@@ -802,6 +893,11 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
             report.["hookInstalled"] <- JsonValue.Create(hookInstalled)
             report.["hookSettingsPath"] <- JsonValue.Create(settingsPath)
             report.["hookCommand"] <- JsonValue.Create(hookCommand p)
+            let recall = JsonObject()
+            recall.["enabled"] <- JsonValue.Create(config.Recall.Enabled)
+            recall.["claudeCode"] <- JsonValue.Create(claudeRecall)
+            recall.["openCode"] <- JsonValue.Create(openCodeRecall)
+            report.["recall"] <- recall
             report.["stats"] <- JsonSerializer.SerializeToNode(stats, Config.jsonOptions)
             let tools = JsonArray()
             for name in toolNames do tools.Add(JsonValue.Create(name))
@@ -818,6 +914,10 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
             printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
             printfn "  embeddings : %s" embeddingDesc
             printfn "  claude hook: %s (%s)" (if hookInstalled then "installed" else "not installed") settingsPath
+            printfn "  recall     : %s (Claude Code: %s, OpenCode: %s)"
+                (if config.Recall.Enabled then "on" else "off")
+                (if claudeRecall then "installed" else "not installed")
+                (if openCodeRecall then "installed" else "not installed")
             printfn "  tools      : %s" (String.concat ", " toolNames)
         return 0
     with ex ->
@@ -860,6 +960,7 @@ let main argv =
                 | "stats" -> runStats p
                 | "backup" -> runBackup p
                 | "hook" | "hooks" -> runHook p
+                | "recall" -> runRecall p
                 | "doctor" -> runDoctor p
                 | "init" -> runInit p
                 | other ->

@@ -121,7 +121,7 @@ let checks () =
 
     let code, out, err = run tempRoot toolPath [ "--help" ] None 30000
     checkExit "samay --help" code out err
-    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "stats"; "backup"; "index"; "hook"; "doctor"; "init" ] do
+    for command in [ "mcp"; "ask"; "memory"; "workflows"; "failures"; "stats"; "backup"; "index"; "recall"; "hook"; "doctor"; "init" ] do
         checkContains "samay --help" command out
     ok "samay --help lists the documented commands"
 
@@ -196,6 +196,45 @@ let checks () =
         if out.Contains(secret, StringComparison.Ordinal) then
             fail (sprintf "samay hook claude stored a secret: %s" secret)
     ok "samay hook claude captures failed commands and redacts secrets"
+
+    // Automatic recall, as the Claude Code hook and the OpenCode plugin call it.
+    let promptEvent (prompt: string) =
+        sprintf """{"session_id":"s1","cwd":%s,"hook_event_name":"UserPromptSubmit","prompt":%s}"""
+            (JsonSerializer.Serialize hookedCwd) (JsonSerializer.Serialize prompt)
+    let hookPrompt prompt extra =
+        let code, out, err =
+            run tempRoot toolPath ([ "hook"; "claude"; "--config"; configPath; "--db"; hookDb ] @ extra) (Some (promptEvent prompt)) 60000
+        checkExit "samay hook claude with a prompt" code out err
+        out.Trim()
+    // A busy machine can take longer than the hook's time limit, which then adds nothing.
+    let recalled =
+        Seq.init 5 (fun _ -> hookPrompt "npm run build fails with exit code 1, can you fix it" [])
+        |> Seq.tryFind (fun out -> out <> "")
+        |> Option.defaultValue "{}"
+    use recalledDoc = JsonDocument.Parse recalled
+    let hookOutput = requireProp "recall hook" recalledDoc.RootElement "hookSpecificOutput"
+    if propString hookOutput "hookEventName" <> "UserPromptSubmit" then fail (sprintf "recall hook output: %s" recalled)
+    checkContains "recall hook" "npm run build" (propString hookOutput "additionalContext")
+    for prompt, extra in [ "add a dark mode toggle", []; "npm run build fails", [ "--project-id"; "another-project" ] ] do
+        let out = hookPrompt prompt extra
+        if out <> "" then fail (sprintf "recall hook added text to %A: %s" prompt out)
+    let code, out, err =
+        run tempRoot toolPath
+            [ "recall"; "--project"; hookedCwd; "--config"; configPath; "--db"; hookDb ] (Some "npm run build fails with exit code 1") 60000
+    checkExit "samay recall" code out err
+    checkContains "samay recall" "npm run build" out
+    let broken = Path.Combine(tempRoot, "broken.db")
+    File.WriteAllText(broken, String.replicate 200 "not a database ")
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "claude"; "--config"; configPath; "--db"; broken ] (Some (promptEvent "npm run build fails")) 60000
+    checkExit "recall hook with a broken database" code out err
+    if out <> "" then fail (sprintf "recall hook printed %A for a broken database" out)
+    let plugins = Path.Combine(tempRoot, "opencode", "plugins")
+    for command, expected in [ "install", "Installed"; "status", "is installed"; "uninstall", "Removed" ] do
+        let code, out, err = run tempRoot toolPath [ "hook"; command; "opencode"; "--plugins-dir"; plugins ] None 30000
+        checkExit (sprintf "samay hook %s opencode" command) code out err
+        checkContains (sprintf "samay hook %s opencode" command) expected out
+    ok "automatic recall adds what fits a prompt, and nothing otherwise"
 
     let linkDb = Path.Combine(tempRoot, "link.db")
     let linkCommon = [ "--config"; configPath; "--db"; linkDb; "--project-id"; "linkp" ]
@@ -306,7 +345,7 @@ let checks () =
     checkContains "hook install again" "already installed" out
     let finalSettings = File.ReadAllText settingsPath
     let hookCount = (finalSettings.Length - finalSettings.Replace("samay hook claude", "").Length) / "samay hook claude".Length
-    if hookCount <> 2 then fail (sprintf "hook install wrote %d hook commands, expected 2" hookCount)
+    if hookCount <> 3 then fail (sprintf "hook install wrote %d hook commands, expected 3" hookCount)
     let code, out, err =
         run tempRoot toolPath [ "hook"; "status"; "claude"; "--settings"; settingsPath ] None 30000
     checkExit "samay hook status installed" code out err

@@ -6,6 +6,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### New
 
+- Automatic recall: each prompt in Claude Code and OpenCode 2 gets the past failures and workflows of the project that fit it, at most three notes and 1,500 characters. `samay hook install claude` adds it next to the capture hooks (`--no-recall` leaves it out), `samay hook install opencode` installs an OpenCode plugin, `samay recall` shows what a prompt would get, and `SAMAY_RECALL=false` turns it off. Run `samay hook install claude` again to add it to an existing installation.
 - An MCP server with fifteen tools for failed attempts, workflows, project notes and stats. A workflow counts as verified only when evidence is recorded, a failure can be linked to the workflow that solved it, and `project_stats` counts repeated failures.
 - The `samay` command: `mcp`, `ask`, `memory`, `index`, `workflows`, `failures`, `stats`, `hook`, `doctor`, `init` and `version`. `--mock` runs the agent offline.
 - `samay memory recent` and `memory_recent` skip indexed files and chunks unless `--include-index` / `includeIndex` is used.
