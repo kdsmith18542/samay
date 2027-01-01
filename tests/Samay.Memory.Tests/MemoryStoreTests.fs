@@ -51,6 +51,20 @@ let ``stored memories can be fetched, listed and deleted`` () : Task = task {
 }
 
 [<Fact>]
+let ``recent memories can exclude index entries`` () : Task = task {
+    let store, _ = mkStore ()
+    let memoryStore = store :> IMemoryStore
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "Meeting note" "Keep this note visible.", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "project-index" "src/a.fs" "module A", CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "code-chunk" "src/a.fs [lines 1-2]" "module A", CancellationToken.None)
+    let! all = memoryStore.RecentAsync(Some "p1", 10, CancellationToken.None)
+    Assert.Equal(3, all.Length)
+    let! notes = memoryStore.RecentExcludingKindsAsync(Some "p1", MemoryKinds.indexKinds, 10, CancellationToken.None)
+    Assert.Equal(1, notes.Length)
+    Assert.Equal("Meeting note", notes.Head.Title)
+}
+
+[<Fact>]
 let ``search ranks the most relevant memory first`` () : Task = task {
     let store, _ = mkStore ()
     let memoryStore = store :> IMemoryStore

@@ -33,6 +33,8 @@ type IMemoryStore =
     abstract member GetAsync: id: string * ct: CancellationToken -> Task<MemoryRecord option>
     abstract member SearchAsync: query: MemoryQuery * ct: CancellationToken -> Task<MemoryHit list>
     abstract member RecentAsync: projectId: string option * limit: int * ct: CancellationToken -> Task<MemoryRecord list>
+    /// Recent records excluding the given kinds, newest first.
+    abstract member RecentExcludingKindsAsync: projectId: string option * excludeKinds: string list * limit: int * ct: CancellationToken -> Task<MemoryRecord list>
     abstract member DeleteAsync: id: string * ct: CancellationToken -> Task<bool>
     /// Every record of the given kinds in a project.
     abstract member ListByKindAsync: projectId: string * kinds: string list * ct: CancellationToken -> Task<MemoryRecord list>

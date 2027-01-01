@@ -34,6 +34,7 @@ Common options:
   --db <path>          Override SQLite database path ($SAMAY_DB_PATH)
   --project-id <id>    Project identifier (default 'default' or directory name)
   --json               Print JSON output where supported
+  --include-index      Include indexed files and chunks in memory recent
   --settings <path>    Claude Code settings file for hook install (default ~/.claude/settings.json)
 
 Ask options:
@@ -68,7 +69,7 @@ let private parseArgs (argv: string[]) : ParsedArgs =
     let boolFlags =
         set [
             "--mock"; "--json"; "--help"; "-h"; "--version"; "--verified"; "--no-verify"
-            "--allow-write"; "--allow-shell"; "--offline"
+            "--allow-write"; "--allow-shell"; "--offline"; "--include-index"
         ]
     let flags = System.Collections.Generic.Dictionary<string, ResizeArray<string>>()
     let positionals = ResizeArray<string>()
@@ -328,7 +329,9 @@ let private runMemory (p: ParsedArgs) : Task<int> = task {
         | "recent" ->
             let projectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
             let limit = flagInt "--limit" p |> Option.defaultValue 10
-            let! records = memory.RecentAsync(projectId, limit, CancellationToken.None)
+            let! records =
+                if hasFlag "--include-index" p then memory.RecentAsync(projectId, limit, CancellationToken.None)
+                else memory.RecentExcludingKindsAsync(projectId, MemoryKinds.indexKinds, limit, CancellationToken.None)
             if hasFlag "--json" p then printResultJson (box records)
             elif records.IsEmpty then printfn "No memories stored yet."
             else printfn "%s" (records |> List.map Formatting.formatMemoryRecord |> String.concat "\n\n")

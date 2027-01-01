@@ -44,9 +44,9 @@ module ProjectIndexer =
     /// lock files would fill the index; only their opening text is indexed.
     let private chunkedExtensions = codeExtensions + docExtensions + set [ ".sql"; ".sh" ]
 
-    let private summaryKind = "project-index"
-    let private codeChunkKind = "code-chunk"
-    let private docChunkKind = "doc-chunk"
+    let private summaryKind = MemoryKinds.ProjectIndex
+    let private codeChunkKind = MemoryKinds.CodeChunk
+    let private docChunkKind = MemoryKinds.DocChunk
 
     /// Characters of the file's opening text kept in its project-index entry.
     let private summaryChars = 1500

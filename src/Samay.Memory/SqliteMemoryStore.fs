@@ -337,6 +337,30 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             return List.ofSeq results
         }
 
+        member _.RecentExcludingKindsAsync(projectId, excludeKinds, limit, ct) = task {
+            ensureInitialized ()
+            let limit = if limit > 0 then limit else 20
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            let clauses = ResizeArray<string>()
+            if projectId.IsSome then clauses.Add "ProjectId = $project"
+            for index, kind in List.indexed (List.distinct excludeKinds) do
+                let name = sprintf "$kind%d" index
+                clauses.Add (sprintf "Kind <> %s" name)
+                cmd.Parameters.AddWithValue(name, kind) |> ignore
+            let where = if clauses.Count > 0 then " WHERE " + String.concat " AND " clauses else ""
+            cmd.CommandText <- "SELECT Id, ProjectId, Kind, Title, Content, Tags, Importance, CreatedAt FROM memories" + where + " ORDER BY CreatedAt DESC LIMIT $limit"
+            match projectId with
+            | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
+            | None -> ()
+            cmd.Parameters.AddWithValue("$limit", limit) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            let results = ResizeArray<MemoryRecord>()
+            while reader.Read() do
+                results.Add(readMemory reader)
+            return List.ofSeq results
+        }
+
         member _.DeleteAsync(id, ct) = task {
             ensureInitialized ()
             use conn = openConn ()

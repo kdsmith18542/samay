@@ -158,6 +158,23 @@ let ``workflow_record can link the failure it solved in the same call`` () =
     Assert.Contains("Solved by workflow #1", toolText (findId responses 3))
 
 [<Fact>]
+let ``memory_recent hides index entries unless includeIndex is true`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_store","arguments":{"projectId":"p1","title":"Meeting note","content":"Keep this note visible."}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_store","arguments":{"projectId":"p1","kind":"project-index","title":"src/main.fs","content":"module Main"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1"}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_recent","arguments":{"projectId":"p1","includeIndex":true}}}"""
+        ]
+    let defaultRecent = toolText (findId responses 3)
+    Assert.Contains("Meeting note", defaultRecent)
+    Assert.DoesNotContain("src/main.fs", defaultRecent)
+    let withIndex = toolText (findId responses 4)
+    Assert.Contains("Meeting note", withIndex)
+    Assert.Contains("src/main.fs", withIndex)
+
+[<Fact>]
 let ``workflow_record reports whether evidence made it verified`` () =
     let server = mkServer ()
     let responses =

@@ -38,6 +38,16 @@ type ToolResult = {
     IsError: bool
 }
 
+/// Kinds used by the folder indexer.
+module MemoryKinds =
+    [<Literal>]
+    let ProjectIndex = "project-index"
+    [<Literal>]
+    let CodeChunk = "code-chunk"
+    [<Literal>]
+    let DocChunk = "doc-chunk"
+    let indexKinds = [ ProjectIndex; CodeChunk; DocChunk ]
+
 /// A durable unit of project knowledge stored in the Samay Brain.
 [<CLIMutable>]
 type MemoryRecord = {

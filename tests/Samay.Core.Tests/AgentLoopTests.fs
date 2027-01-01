@@ -106,6 +106,7 @@ let ``agent loop injects relevant memory into the system prompt`` () : Task = ta
                     member _.GetAsync(_, _) = Task.FromResult None
                     member _.SearchAsync(_, _) = Task.FromResult hits
                     member _.RecentAsync(_, _, _) = Task.FromResult []
+                    member _.RecentExcludingKindsAsync(_, _, _, _) = Task.FromResult []
                     member _.DeleteAsync(_, _) = Task.FromResult false
                     member _.ListByKindAsync(_, _, _) = Task.FromResult []
                     member _.ApplyAsync(_, _, _) = Task.FromResult(()) }
