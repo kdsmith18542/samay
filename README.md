@@ -96,6 +96,16 @@ Recall searches only the project named after the open folder. Agents that record
 When you call samay tools, pass this folder's name as projectId.
 ```
 
+### One project at a time
+
+`samay mcp` serves every project, so an agent can also find what worked elsewhere. To limit the server to the project it is started in, add `--project .` to its arguments:
+
+```json
+"args": ["mcp", "--project", "."]
+```
+
+For OpenCode, use `"command": ["samay", "mcp", "--project", "."]`. The server then reads, stores and deletes only records of the project named after that folder. Notes stored earlier without a `projectId` belong to the project `default`, and aren't shown. Automatic recall searches the same project, so the agent doesn't have to pass a `projectId`. [Limiting the MCP server](docs/command-line.md#limiting-the-mcp-server-to-one-project) has the details.
+
 The same memory is available from the shell:
 
 ```sh

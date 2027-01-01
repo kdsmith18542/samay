@@ -107,3 +107,13 @@ let ``config save and load roundtrips`` () =
         Assert.False(loaded.Tools.AllowShell)
     finally
         File.Delete path
+
+[<Fact>]
+let ``a new config file never replaces an existing one`` () =
+    let path = Path.Combine(Path.GetTempPath(), "samay-new-" + Guid.NewGuid().ToString("N"), "config.json")
+    Assert.True(Config.trySaveNew path (Config.defaults ()))
+    Assert.Equal("local-model", (Config.load (Some path)).Provider.Model)
+    for existing in [ """{"provider":{"apiKey":"keep-me"}}"""; "not JSON"; "" ] do
+        File.WriteAllText(path, existing)
+        Assert.False(Config.trySaveNew path (Config.defaults ()))
+        Assert.Equal(existing, File.ReadAllText path)

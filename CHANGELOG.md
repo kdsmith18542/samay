@@ -36,6 +36,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Fixed
 
+- `samay init` leaves an existing settings file unchanged.
 - The capture hook stores a command that failed in a subfolder under the project Claude Code was started in, not under the subfolder's name. Failures already stored keep their project.
 - Stats with `--since` / `since` count a failure as repeated when it matches one from before the window.
 - Failures recorded by the capture hook are compared by their command and error output, so unrelated commands no longer count as repeats. Existing databases are updated when they are opened, and their repeat counts can change.
@@ -43,6 +44,8 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 
 ### Security
 
+- `samay mcp --project DIR` and `--project-id ID` limit the MCP server to one project: it can't read, link or delete records of other projects, also by id. Without them, it serves all projects as before.
+- Git inspection ignores repository-supplied programs, and always runs the git that is installed on `PATH`. It needs git 2.31 or later, doesn't download missing objects, and shows a submodule as changed only when it is at another commit.
 - Redaction also covers names such as `PGPASSWORD`, `DB_PASS` and `dbPassword`, passwords in command-line options and `curl -u`, cookies, escaped JSON, more service tokens and webhook addresses. The capture hook redacts before it shortens text.
 - Common API keys, tokens, private keys, authorization headers and credential assignments are redacted before memories, workflows, failures and audit events are stored. Redaction is best-effort.
 - File tools stay inside the workspace, including through symbolic links. File writes and shell commands are off by default.

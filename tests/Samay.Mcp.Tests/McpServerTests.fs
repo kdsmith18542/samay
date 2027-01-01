@@ -271,3 +271,108 @@ let ``a long session does not use up the stack`` () =
     let count = 50000
     let responses = runSession (mkServer ()) [ for id in 1 .. count -> sprintf """{"jsonrpc":"2.0","id":%d,"method":"ping"}""" id ]
     Assert.Equal(count, responses.Length)
+
+// ---------------------------------------------------------------- servers limited to one project
+
+/// A store with one memory, workflow and failure in each of the projects "alpha" and "beta".
+let private twoProjects () =
+    let dir = Path.Combine(Path.GetTempPath(), "samay-mcp-" + Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory dir |> ignore
+    let store = SqliteMemoryStore(Path.Combine(dir, "samay.db"), HashEmbedder() :> IEmbeddingClient)
+    let ct = CancellationToken.None
+    for project in [ "alpha"; "beta" ] do
+        let text = project + "-text"
+        (store :> IMemoryStore).StoreAsync(
+            { Id = project + "-id"; ProjectId = project; Kind = "note"; Title = text; Content = text; Tags = []
+              Importance = 0.5; CreatedAt = DateTimeOffset.UtcNow }, ct).Wait()
+        (store :> ILearningStore).RecordWorkflowAsync(
+            { Id = 0L; ProjectId = project; Title = text; Description = text; Plan = text; Result = text; Tags = []
+              Verified = false; Evidence = ""; CreatedAt = DateTimeOffset.UtcNow }, ct).Wait()
+        (store :> ILearningStore).RecordFailureAsync(
+            { Id = 0L; ProjectId = project; Title = text; Description = text; Error = text; Attempt = text
+              CreatedAt = DateTimeOffset.UtcNow; ResolvedByWorkflowId = None }, ct).Wait()
+    store
+
+let private betaTools (store: SqliteMemoryStore) =
+    McpTools.createForProject "beta" (store :> IMemoryStore) (store :> ILearningStore) (store :> IStatsStore)
+
+let private callTool (tools: McpTool list) (name: string) (args: (string * string) list) =
+    (tools |> List.find (fun t -> t.Schema.Name = name)).Handler (Map.ofList args) CancellationToken.None
+
+[<Fact>]
+let ``a server limited to a project only shows that project`` () : Task = task {
+    let tools = betaTools (twoProjects ())
+    let query = [ "query", "alpha-text beta-text" ]
+    for name, args in
+        [ "memory_search", query; "memory_recent", []; "memory_recent", [ "includeIndex", "true" ]; "memory_recent", [ "kind", "note" ]
+          "workflow_search", query; "failure_search", query; "failures_list", []; "project_context", query
+          "memory_get", [ "id", "beta-id" ]; "workflow_get", [ "id", "2" ]; "failure_get", [ "id", "2" ] ] do
+        let! result = callTool tools name args
+        Assert.False(result.IsError, name)
+        Assert.Contains("beta-text", result.Output)
+        Assert.DoesNotContain("alpha", result.Output)
+    let! stats = callTool tools "project_stats" []
+    Assert.Contains("project=beta memories=1", stats.Output)
+    for tool in tools do
+        Assert.DoesNotContain(tool.Schema.Parameters, fun p -> p.Name = "projectId")
+}
+
+[<Fact>]
+let ``a server limited to a project can't read, link or delete another project's records by id`` () : Task = task {
+    let store = twoProjects ()
+    let tools = betaTools store
+    for name, args in
+        [ "memory_get", [ "id", "alpha-id" ]; "workflow_get", [ "id", "1" ]; "failure_get", [ "id", "1" ]
+          "failure_link", [ "failureId", "1"; "workflowId", "1" ]
+          "failure_record", [ "title", "t"; "description", "d"; "error", "e"; "attempt", "a"; "resolvedByWorkflowId", "1" ] ] do
+        let! result = callTool tools name args
+        Assert.True(result.IsError, name)
+        Assert.Contains("not found", result.Output)
+        Assert.DoesNotContain("alpha-text", result.Output)
+    let! deleted = callTool tools "memory_delete" [ "id", "alpha-id" ]
+    Assert.Equal("Memory not found: alpha-id", deleted.Output)
+    let! solving =
+        callTool tools "workflow_record" [ "title", "t"; "description", "d"; "plan", "p"; "result", "r"; "resolvesFailureId", "1" ]
+    Assert.Contains("was not linked", solving.Output)
+    let! kept = (store :> IMemoryStore).GetAsync("alpha-id", CancellationToken.None)
+    Assert.True kept.IsSome
+    let! failure = (store :> ILearningStore).GetFailureAsync(1L, CancellationToken.None)
+    Assert.True(failure.Value.ResolvedByWorkflowId.IsNone)
+}
+
+[<Fact>]
+let ``a server limited to a project refuses another project's id and stores in its own`` () : Task = task {
+    let store = twoProjects ()
+    let tools = betaTools store
+    for tool in McpTools.create (store :> IMemoryStore) (store :> ILearningStore) (store :> IStatsStore) do
+        let! result = callTool tools tool.Schema.Name [ "projectId", "alpha"; "query", "alpha-text" ]
+        Assert.True(result.IsError, tool.Schema.Name)
+        Assert.Contains("only serves project 'beta'", result.Output)
+    for projectId in [ []; [ "projectId", "" ]; [ "projectId", " beta " ] ] do
+        let! stored = callTool tools "memory_store" ([ "title", "t"; "content", "c" ] @ projectId)
+        Assert.Contains("project=beta", stored.Output)
+    let! own = callTool tools "memory_delete" [ "id", "beta-id" ]
+    Assert.Equal("Deleted memory beta-id", own.Output)
+}
+
+[<Fact>]
+let ``project-limited stores keep other projects' records`` () : Task = task {
+    let store = twoProjects ()
+    let ct = CancellationToken.None
+    let memory = ProjectScope.memory "beta" (store :> IMemoryStore)
+    let learning = ProjectScope.learning "beta" (store :> ILearningStore)
+    let! alpha = (store :> IMemoryStore).GetAsync("alpha-id", ct)
+    let refused (work: unit -> Task) = Assert.ThrowsAsync<InvalidOperationException>(Func<Task>(work)) :> Task
+    do! refused (fun () -> memory.StoreAsync(alpha.Value, ct))
+    do! refused (fun () -> memory.StoreAsync({ alpha.Value with ProjectId = "beta" }, ct))
+    do! refused (fun () -> memory.ApplyAsync([ { alpha.Value with ProjectId = "beta" } ], [], ct))
+    do! memory.ApplyAsync([], [ "alpha-id"; "beta-id" ], ct)
+    let! left = (store :> IMemoryStore).RecentAsync(None, 10, ct)
+    Assert.Equal<string list>([ "alpha-id" ], left |> List.map (fun r -> r.Id))
+    let! workflow = learning.DeleteWorkflowAsync(1L, ct)
+    let! failure = learning.DeleteFailureAsync(1L, ct)
+    Assert.False(workflow || failure)
+    let! ownWorkflow = learning.DeleteWorkflowAsync(2L, ct)
+    let! ownFailure = learning.DeleteFailureAsync(2L, ct)
+    Assert.True(ownWorkflow && ownFailure)
+}

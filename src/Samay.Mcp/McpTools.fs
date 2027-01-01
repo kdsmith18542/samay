@@ -469,3 +469,15 @@ module McpTools =
                 }
             }
         ]
+
+    /// The same tools limited to one project. They leave out the projectId parameter, refuse another project's id,
+    /// and treat records of other projects as missing.
+    let createForProject (projectId: string) (memory: IMemoryStore) (learning: ILearningStore) (stats: IStatsStore) : McpTool list =
+        create (ProjectScope.memory projectId memory) (ProjectScope.learning projectId learning) (ProjectScope.stats projectId stats)
+        |> List.map (fun tool ->
+            { Schema = { tool.Schema with Parameters = tool.Schema.Parameters |> List.filter (fun p -> p.Name <> "projectId") }
+              Handler = fun args ct ->
+                match Map.tryFind "projectId" args with
+                | Some other when not (String.IsNullOrWhiteSpace other) && other.Trim() <> projectId ->
+                    Task.FromResult (fail (sprintf "This server only serves project '%s'. Leave projectId out." projectId))
+                | _ -> tool.Handler (Map.add "projectId" projectId args) ct })
