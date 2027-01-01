@@ -23,7 +23,7 @@ Commands:
   index      Index a project into the Brain: index [--project <dir>] [--project-id <id>]
   workflows  Recorded workflows: search <query> | record (verified only with --evidence)
   failures   Failed attempts: search <query> | list | record | link <failure-id> --workflow <workflow-id>
-  stats      Summarize memories, failures, repeated failures and workflows
+  stats      Summarize memories, failures, repeated failures and workflows: stats [--project-id <id>] [--since 7d|2027-01-01]
   hook       Claude Code capture hooks: hook claude (reads one hook event from stdin) | hook install claude
   doctor     Validate configuration and storage
   init       Write a default config file
@@ -36,6 +36,7 @@ Common options:
   --project-id <id>    Project identifier (default 'default' or directory name)
   --json               Print JSON output where supported
   --include-index      Include indexed files and chunks in memory recent
+  --since <when>       Stats window: a date like 2027-01-01 or a duration like 7d
   --settings <path>    Claude Code settings file for hook install (default ~/.claude/settings.json)
 
 Ask options:
@@ -66,6 +67,7 @@ let private parseArgs (argv: string[]) : ParsedArgs =
             "--kind"; "--tags"; "--limit"; "--importance"; "--evidence"
             "--title"; "--description"; "--plan"; "--result"; "--error"; "--attempt"
             "--query"; "--content"; "--max-files"; "--workflow"; "--resolves-failure"; "--settings"
+            "--since"
         ]
     let boolFlags =
         set [
@@ -585,19 +587,30 @@ let private runStats (p: ParsedArgs) : Task<int> = task {
         let store, _embedder = SamayAgent.createStore config
         let statsStore = store :> IStatsStore
         let projectId = flagOpt "--project-id" p |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
-        let! stats = statsStore.GetProjectStatsAsync(projectId, CancellationToken.None)
-        if hasFlag "--json" p then
-            printResultJson (box stats)
-        else
-            match stats.ProjectId with
-            | Some id -> printfn "Samay stats for project '%s'" id
-            | None -> printfn "Samay stats for all projects"
-            printfn "  memories        : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
-            printfn "  failures        : %d" stats.Failures
-            printfn "  repeated        : %d (%.0f%%)" stats.RepeatedFailures (stats.RepeatRate * 100.0)
-            printfn "  linked failures : %d" stats.LinkedFailures
-            printfn "  workflows       : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
-        return 0
+        let sinceResult =
+            match flagOpt "--since" p with
+            | Some text -> StatsWindow.parseSince DateTimeOffset.UtcNow text |> Result.map Some
+            | None -> Ok None
+        match sinceResult with
+        | Error message ->
+            eprintfn "Error: %s" message
+            return 2
+        | Ok since ->
+            let! stats = statsStore.GetProjectStatsAsync(projectId, since, CancellationToken.None)
+            if hasFlag "--json" p then
+                printResultJson (box stats)
+            else
+                match stats.ProjectId, stats.Since with
+                | Some id, Some date -> printfn "Samay stats for project '%s' since %s" id (date.ToString("yyyy-MM-dd"))
+                | Some id, None -> printfn "Samay stats for project '%s'" id
+                | None, Some date -> printfn "Samay stats for all projects since %s" (date.ToString("yyyy-MM-dd"))
+                | None, None -> printfn "Samay stats for all projects"
+                printfn "  memories        : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
+                printfn "  failures        : %d" stats.Failures
+                printfn "  repeated        : %d (%.0f%%)" stats.RepeatedFailures (stats.RepeatRate * 100.0)
+                printfn "  linked failures : %d" stats.LinkedFailures
+                printfn "  workflows       : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
+            return 0
     with ex ->
         eprintfn "Error: %s" ex.Message
         return 1

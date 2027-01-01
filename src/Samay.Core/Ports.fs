@@ -1,5 +1,6 @@
 namespace Samay.Core
 
+open System
 open System.Threading
 open System.Threading.Tasks
 
@@ -60,7 +61,7 @@ type IAuditLog =
 
 /// Aggregate counts and repeat-failure summary.
 type IStatsStore =
-    abstract member GetProjectStatsAsync: projectId: string option * ct: CancellationToken -> Task<ProjectStats>
+    abstract member GetProjectStatsAsync: projectId: string option * since: DateTimeOffset option * ct: CancellationToken -> Task<ProjectStats>
 
 /// Execution context handed to a tool at invocation time.
 type ToolContext = {

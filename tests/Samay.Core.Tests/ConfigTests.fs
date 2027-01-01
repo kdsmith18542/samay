@@ -41,6 +41,24 @@ let ``config file is merged over defaults`` () =
         File.Delete path
 
 [<Fact>]
+let ``stats window parses durations and dates`` () =
+    let now = DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero)
+    match StatsWindow.parseSince now "7d" with
+    | Ok date -> Assert.Equal(now.AddDays(-7.0), date)
+    | Error message -> Assert.Fail(message)
+    match StatsWindow.parseSince now "2w" with
+    | Ok date -> Assert.Equal(now.AddDays(-14.0), date)
+    | Error message -> Assert.Fail(message)
+    match StatsWindow.parseSince now "24h" with
+    | Ok date -> Assert.Equal(now.AddHours(-24.0), date)
+    | Error message -> Assert.Fail(message)
+    match StatsWindow.parseSince now "2027-01-01" with
+    | Ok date -> Assert.Equal(DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), date)
+    | Error message -> Assert.Fail(message)
+    Assert.True((StatsWindow.parseSince now "nope").IsError)
+    Assert.True((StatsWindow.parseSince now "").IsError)
+
+[<Fact>]
 let ``config save and load roundtrips`` () =
     let path = tempFile ()
     try
