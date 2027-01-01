@@ -93,7 +93,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             Description TEXT NOT NULL,
                             Error TEXT NOT NULL,
                             Attempt TEXT NOT NULL,
-                            CreatedAt TEXT NOT NULL
+                            CreatedAt TEXT NOT NULL,
+                            ResolvedByWorkflowId INTEGER
                         );
                         CREATE TABLE IF NOT EXISTS audit_events (
                             Id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -117,8 +118,15 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                         use alter = conn.CreateCommand()
                         alter.CommandText <- "ALTER TABLE workflows ADD COLUMN Evidence TEXT NOT NULL DEFAULT ''"
                         alter.ExecuteNonQuery() |> ignore
+                    // v2 databases have no link from a failure to the workflow that solved it.
+                    use checkFailureLink = conn.CreateCommand()
+                    checkFailureLink.CommandText <- "SELECT COUNT(*) FROM pragma_table_info('failures') WHERE name = 'ResolvedByWorkflowId'"
+                    if Convert.ToInt64(checkFailureLink.ExecuteScalar()) = 0L then
+                        use alter = conn.CreateCommand()
+                        alter.CommandText <- "ALTER TABLE failures ADD COLUMN ResolvedByWorkflowId INTEGER"
+                        alter.ExecuteNonQuery() |> ignore
                     use cmd2 = conn.CreateCommand()
-                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '2')"
+                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '3')"
                     cmd2.ExecuteNonQuery() |> ignore
                     initialized <- true)
 
@@ -159,6 +167,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             Error = reader.GetString 4
             Attempt = reader.GetString 5
             CreatedAt = parseDate (reader.GetString 6)
+            ResolvedByWorkflowId = if reader.IsDBNull 7 then None else Some (reader.GetInt64 7)
         }
 
     let readAudit (reader: SqliteDataReader) : AuditEvent =
@@ -176,6 +185,9 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             record with
                 Id = if String.IsNullOrWhiteSpace record.Id then Guid.NewGuid().ToString("N") else record.Id
                 Kind = if String.IsNullOrWhiteSpace record.Kind then "note" else record.Kind
+                Title = SecretRedaction.redact record.Title
+                Content = SecretRedaction.redact record.Content
+                Tags = record.Tags |> List.map SecretRedaction.redact
                 CreatedAt = if record.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else record.CreatedAt
         }
 
@@ -357,10 +369,18 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
     interface ILearningStore with
         member _.RecordWorkflowAsync(workflow, ct) = task {
             ensureInitialized ()
+            let evidence =
+                if isNull workflow.Evidence then ""
+                else SecretRedaction.redact (workflow.Evidence.Trim())
             let stored = {
                 workflow with
-                    Evidence = if isNull workflow.Evidence then "" else workflow.Evidence.Trim()
-                    Verified = workflow.Verified && not (String.IsNullOrWhiteSpace workflow.Evidence)
+                    Title = SecretRedaction.redact workflow.Title
+                    Description = SecretRedaction.redact workflow.Description
+                    Plan = SecretRedaction.redact workflow.Plan
+                    Result = SecretRedaction.redact workflow.Result
+                    Tags = workflow.Tags |> List.map SecretRedaction.redact
+                    Evidence = evidence
+                    Verified = workflow.Verified && not (String.IsNullOrWhiteSpace evidence)
                     CreatedAt = if workflow.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else workflow.CreatedAt
             }
             use conn = openConn ()
@@ -414,22 +434,37 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                 |> List.ofSeq
         }
 
+        member _.GetWorkflowAsync(id, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt, Evidence FROM workflows WHERE Id = $id"
+            cmd.Parameters.AddWithValue("$id", id) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            if reader.Read() then return Some (readWorkflow reader) else return None
+        }
+
         member _.RecordFailureAsync(failure, ct) = task {
             ensureInitialized ()
             let stored = {
                 failure with
+                    Title = SecretRedaction.redact failure.Title
+                    Description = SecretRedaction.redact failure.Description
+                    Error = SecretRedaction.redact failure.Error
+                    Attempt = SecretRedaction.redact failure.Attempt
                     CreatedAt = if failure.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else failure.CreatedAt
             }
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             cmd.CommandText <-
-                "INSERT INTO failures (ProjectId, Title, Description, Error, Attempt, CreatedAt) VALUES ($project, $title, $description, $error, $attempt, $created); SELECT last_insert_rowid();"
+                "INSERT INTO failures (ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId) VALUES ($project, $title, $description, $error, $attempt, $created, $resolved); SELECT last_insert_rowid();"
             cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
             cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
             cmd.Parameters.AddWithValue("$description", stored.Description) |> ignore
             cmd.Parameters.AddWithValue("$error", stored.Error) |> ignore
             cmd.Parameters.AddWithValue("$attempt", stored.Attempt) |> ignore
             cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
+            cmd.Parameters.AddWithValue("$resolved", (match stored.ResolvedByWorkflowId with Some id -> box id | None -> box DBNull.Value)) |> ignore
             let! newId = cmd.ExecuteScalarAsync(ct)
             return { stored with Id = Convert.ToInt64 newId }
         }
@@ -442,7 +477,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
-            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt FROM failures" + filter + " ORDER BY Id DESC"
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId FROM failures" + filter + " ORDER BY Id DESC"
             match projectId with
             | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
             | None -> ()
@@ -468,7 +503,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
-            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt FROM failures" + filter + " ORDER BY Id DESC LIMIT $limit"
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId FROM failures" + filter + " ORDER BY Id DESC LIMIT $limit"
             match projectId with
             | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
             | None -> ()
@@ -478,6 +513,46 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             while reader.Read() do
                 results.Add(readFailure reader)
             return List.ofSeq results
+        }
+
+        member _.GetFailureAsync(id, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId FROM failures WHERE Id = $id"
+            cmd.Parameters.AddWithValue("$id", id) |> ignore
+            use! reader = cmd.ExecuteReaderAsync(ct)
+            if reader.Read() then return Some (readFailure reader) else return None
+        }
+
+        member _.LinkFailureToWorkflowAsync(failureId, workflowId, ct) = task {
+            ensureInitialized ()
+            use conn = openConn ()
+            use tx = conn.BeginTransaction()
+            let projectOf (table: string) = task {
+                use cmd = conn.CreateCommand()
+                cmd.Transaction <- tx
+                cmd.CommandText <- sprintf "SELECT ProjectId FROM %s WHERE Id = $id" table
+                cmd.Parameters.AddWithValue("$id", (if table = "failures" then box failureId else box workflowId)) |> ignore
+                let! value = cmd.ExecuteScalarAsync(ct)
+                if isNull value || value = box DBNull.Value then return None
+                else return Some (Convert.ToString(value, Globalization.CultureInfo.InvariantCulture))
+            }
+            let! failureProject = projectOf "failures"
+            let! workflowProject = projectOf "workflows"
+            match failureProject, workflowProject with
+            | Some fp, Some wp when fp = wp ->
+                use cmd = conn.CreateCommand()
+                cmd.Transaction <- tx
+                cmd.CommandText <- "UPDATE failures SET ResolvedByWorkflowId = $workflow WHERE Id = $failure"
+                cmd.Parameters.AddWithValue("$workflow", workflowId) |> ignore
+                cmd.Parameters.AddWithValue("$failure", failureId) |> ignore
+                let! affected = cmd.ExecuteNonQueryAsync(ct)
+                do! tx.CommitAsync(ct)
+                return affected > 0
+            | _ ->
+                tx.Rollback()
+                return false
         }
 
     // -------------------- IAuditLog --------------------
@@ -494,7 +569,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             cmd.Parameters.AddWithValue("$action", evt.Action) |> ignore
             cmd.Parameters.AddWithValue("$resource", evt.Resource) |> ignore
             cmd.Parameters.AddWithValue("$outcome", evt.Outcome) |> ignore
-            cmd.Parameters.AddWithValue("$detail", evt.Detail) |> ignore
+            cmd.Parameters.AddWithValue("$detail", SecretRedaction.redact evt.Detail) |> ignore
             let! _ = cmd.ExecuteNonQueryAsync(ct)
             return ()
         }

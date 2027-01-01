@@ -9,7 +9,9 @@ A local memory for coding agents that remembers what failed and what was proven 
 Samay is an MCP server for Claude Code, OpenCode, Cline and other MCP clients. An agent can look up failed attempts before it tries a fix, and find the steps that worked last time. Everything is stored in one SQLite file on your machine.
 
 - **Failed attempts.** Record what didn't work and why, and search it before trying again.
-- **Proven workflows.** A workflow counts as verified only when it comes with evidence, such as a test run or a commit.
+- **Automatic capture.** A Claude Code hook records failed shell commands without the agent choosing to.
+- **Secrets redacted.** Common keys, tokens and credential assignments are removed before anything is stored.
+- **Proven workflows.** A workflow counts as verified only when it comes with evidence, such as a test run or a commit. A failure can be linked to the workflow that solved it, and searches show that solution.
 - **Project notes and documents.** Store decisions, and index a folder of code and Markdown to search its full text.
 - **Local and offline.** No model server, GPU, account or network connection is needed.
 - **.NET libraries.** The memory store, model clients, file tools and agent loop can be used on their own.
@@ -46,10 +48,18 @@ The client then has these tools:
 
 | Tools | Use |
 | --- | --- |
-| `failure_record`, `failure_search`, `failures_list` | remember what didn't work, and check before trying a fix |
-| `workflow_record`, `workflow_search` | remember what worked, with evidence |
+| `failure_record`, `failure_search`, `failures_list`, `failure_link` | remember what didn't work, check before trying a fix, and link a failure to the workflow that solved it |
+| `workflow_record`, `workflow_search` | remember what worked, with evidence; `workflow_record` can link the failure it solved |
 | `memory_store`, `memory_search`, `memory_recent`, `memory_get`, `memory_delete` | project notes and decisions |
 | `project_context` | failed attempts, notes and workflows for a task, in one call |
+
+To record failed Claude Code shell commands automatically, install the hook:
+
+```sh
+samay hook install claude
+```
+
+It adds `PostToolUse` and `PostToolUseFailure` entries to `~/.claude/settings.json` and keeps any settings or hooks that are already there. The hook uses the folder name of the command's working directory as the project id, like `samay index` and `samay ask`.
 
 The same memory is available from the shell:
 
@@ -57,6 +67,9 @@ The same memory is available from the shell:
 # Record a failed attempt, and find it again
 samay failures record --title "WAL mode on a network drive" --error "database is locked" --attempt "Raised the timeout"
 samay failures search "database is locked"
+
+# Link the failure to the workflow that solved it
+samay workflows record --title "Use a local SQLite file" --plan "Move the database off the network share" --result "WAL works" --evidence "tests pass" --resolves-failure 1
 
 # Index a folder and search its full text
 samay index --project ./docs --project-id docs
@@ -86,8 +99,8 @@ The agent needs a model server with an OpenAI-compatible API, such as llama.cpp,
 ## Limitations
 
 - The built-in search mostly matches exact words. For search by meaning, set `SAMAY_EMBEDDINGS_URL` to an embeddings server.
-- Failed commands aren't recorded automatically yet: the agent has to call the tool.
-- Secrets aren't removed from what is stored.
+- Failed commands are recorded automatically only through the Claude Code hook: other clients still have to call the tool.
+- Secret redaction covers common token shapes and credential assignments and is best-effort.
 - Shell commands aren't sandboxed once `--allow-shell` is given. Shell commands and file writes are off by default.
 - At most 500 files are indexed unless `--max-files` is given, and files over 256 KB are skipped.
 

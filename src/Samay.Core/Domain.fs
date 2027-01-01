@@ -92,6 +92,8 @@ type FailureRecord = {
     Error: string
     Attempt: string
     CreatedAt: DateTimeOffset
+    /// The workflow that solved this failure, once one has been recorded.
+    ResolvedByWorkflowId: int64 option
 }
 
 /// Audit trail entry.

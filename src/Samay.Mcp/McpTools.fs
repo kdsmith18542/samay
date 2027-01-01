@@ -167,6 +167,7 @@ module McpTools =
                         p "tags" "string" "Comma-separated tags" false
                         p "evidence" "string" "What proved it worked: passing test run, commit hash, or command output. Leave out if unproven." false
                         p "verified" "boolean" "Set false if it did not work (default true when evidence is given)" false
+                        p "resolvesFailureId" "integer" "Id of a recorded failure that this workflow solved; links the failure to this workflow" false
                     ]
                 }
                 Handler = fun args ct -> task {
@@ -194,7 +195,19 @@ module McpTools =
                             if saved.Verified then "verified"
                             elif verified then "unverified: no evidence given"
                             else "unverified"
-                        return ok (sprintf "Recorded workflow #%d (%s): %s" saved.Id status saved.Title)
+                        let resolvesFailureId =
+                            Map.tryFind "resolvesFailureId" args
+                            |> Option.bind tryInt
+                            |> Option.filter (fun n -> n > 0)
+                        match resolvesFailureId with
+                        | Some failureId ->
+                            let! linked = learning.LinkFailureToWorkflowAsync(failureId, saved.Id, ct)
+                            if linked then
+                                return ok (sprintf "Recorded workflow #%d (%s): %s and linked failure #%d" saved.Id status saved.Title failureId)
+                            else
+                                return ok (sprintf "Recorded workflow #%d (%s): %s; failure #%d was not found in the same project and was not linked" saved.Id status saved.Title failureId)
+                        | None ->
+                            return ok (sprintf "Recorded workflow #%d (%s): %s" saved.Id status saved.Title)
                     | _ -> return fail "workflow_record requires 'title', 'description', 'plan' and 'result'"
                 }
             }
@@ -240,6 +253,7 @@ module McpTools =
                             Error = error
                             Attempt = attempt
                             CreatedAt = DateTimeOffset.UtcNow
+                            ResolvedByWorkflowId = None
                         }
                         let! saved = learning.RecordFailureAsync(f, ct)
                         return ok (sprintf "Recorded failure #%d: %s" saved.Id saved.Title)
@@ -261,8 +275,29 @@ module McpTools =
                     | Some query when not (String.IsNullOrWhiteSpace query) ->
                         let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
                         let! items = learning.SearchFailuresAsync(query, projectId, limitOf "limit" 5 20 args, ct)
-                        return ok (if items.IsEmpty then "No matching failures." else Formatting.formatFailures items)
+                        let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning items ct
+                        return ok (if withSolutions.IsEmpty then "No matching failures." else Formatting.formatFailuresWithSolutions withSolutions)
                     | _ -> return fail "failure_search requires 'query'"
+                }
+            }
+            {
+                Schema = {
+                    Name = "failure_link"
+                    Description = "Link a recorded failed attempt to the workflow that eventually solved it, so future searches show the solution."
+                    Parameters = [
+                        p "failureId" "integer" "Id of the failed attempt" true
+                        p "workflowId" "integer" "Id of the workflow that solved it" true
+                    ]
+                }
+                Handler = fun args ct -> task {
+                    match Map.tryFind "failureId" args |> Option.bind tryInt, Map.tryFind "workflowId" args |> Option.bind tryInt with
+                    | Some failureId, Some workflowId when failureId > 0 && workflowId > 0 ->
+                        let! linked = learning.LinkFailureToWorkflowAsync(failureId, workflowId, ct)
+                        if linked then
+                            return ok (sprintf "Linked failure #%d to workflow #%d" failureId workflowId)
+                        else
+                            return fail (sprintf "Failure #%d or workflow #%d was not found in the same project" failureId workflowId)
+                    | _ -> return fail "failure_link requires positive integer 'failureId' and 'workflowId'"
                 }
             }
             {
@@ -277,7 +312,8 @@ module McpTools =
                 Handler = fun args ct -> task {
                     let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
                     let! items = learning.ListFailuresAsync(projectId, limitOf "limit" 10 100 args, ct)
-                    return ok (Formatting.formatFailures items)
+                    let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning items ct
+                    return ok (Formatting.formatFailuresWithSolutions withSolutions)
                 }
             }
             {
@@ -297,7 +333,8 @@ module McpTools =
                         let! hits = memory.SearchAsync({ Query = query; ProjectId = Some projectId; Kind = None; Limit = limit }, ct)
                         let! workflows = learning.SearchWorkflowsAsync(query, Some projectId, limit, ct)
                         let! failures = learning.SearchFailuresAsync(query, Some projectId, limit, ct)
-                        return ok (Formatting.formatContext hits workflows failures)
+                        let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning failures ct
+                        return ok (Formatting.formatContextWithSolutions hits workflows withSolutions)
                     | _ -> return fail "project_context requires 'projectId' and 'query'"
                 }
             }

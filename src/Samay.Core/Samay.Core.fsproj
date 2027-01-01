@@ -8,8 +8,9 @@
 
   <ItemGroup>
     <Compile Include="Domain.fs" />
-    <Compile Include="Formatting.fs" />
     <Compile Include="Ports.fs" />
+    <Compile Include="Formatting.fs" />
+    <Compile Include="Redaction.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="TaskEngine.fs" />
     <Compile Include="ToolRegistry.fs" />

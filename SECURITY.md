@@ -33,5 +33,5 @@ These limits are known and documented, so they aren't vulnerabilities by themsel
 
 - Shell commands aren't sandboxed once `--allow-shell` is given.
 - Text in prompts, files and repositories can influence an agent. The tool permissions are the boundary.
-- Secrets [aren't removed](README.md#limitations) from what is stored.
+- Secrets are redacted before memories, workflows, failures and audit events are stored. Redaction is best-effort and does not cover every possible format.
 - A model or embeddings server that you set receives what is sent to it. `SAMAY_OFFLINE=true` checks addresses, not the system's network access.

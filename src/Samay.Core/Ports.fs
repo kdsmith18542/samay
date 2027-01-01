@@ -43,9 +43,13 @@ type IMemoryStore =
 type ILearningStore =
     abstract member RecordWorkflowAsync: workflow: WorkflowRecord * ct: CancellationToken -> Task<WorkflowRecord>
     abstract member SearchWorkflowsAsync: query: string * projectId: string option * limit: int * ct: CancellationToken -> Task<WorkflowRecord list>
+    abstract member GetWorkflowAsync: id: int64 * ct: CancellationToken -> Task<WorkflowRecord option>
     abstract member RecordFailureAsync: failure: FailureRecord * ct: CancellationToken -> Task<FailureRecord>
     abstract member SearchFailuresAsync: query: string * projectId: string option * limit: int * ct: CancellationToken -> Task<FailureRecord list>
     abstract member ListFailuresAsync: projectId: string option * limit: int * ct: CancellationToken -> Task<FailureRecord list>
+    abstract member GetFailureAsync: id: int64 * ct: CancellationToken -> Task<FailureRecord option>
+    /// Link a failure to the workflow that solved it. Returns false if either is missing or in different projects.
+    abstract member LinkFailureToWorkflowAsync: failureId: int64 * workflowId: int64 * ct: CancellationToken -> Task<bool>
 
 /// Append-only audit log used by the agent and tools.
 type IAuditLog =

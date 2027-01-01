@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="ClaudeCodeHooks.fs" />
     <Compile Include="MemoryTools.fs" />
     <Compile Include="ProjectIndexer.fs" />
     <Compile Include="SamayAgent.fs" />

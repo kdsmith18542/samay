@@ -121,7 +121,8 @@ module MemoryTools =
                         | Some s -> match tryInt s with | Some n when n > 0 -> min n 20 | _ -> 3
                         | None -> 3
                     let! failures = learning.SearchFailuresAsync(query, Some ctx.ProjectId, limit, ctx.CancellationToken)
-                    return { Output = (if failures.IsEmpty then "No matching failures." else Formatting.formatFailures failures); IsError = false }
+                    let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning failures ctx.CancellationToken
+                    return { Output = (if withSolutions.IsEmpty then "No matching failures." else Formatting.formatFailuresWithSolutions withSolutions); IsError = false }
                 | _ ->
                     return { Output = "failure_search requires 'query'"; IsError = true }
             }

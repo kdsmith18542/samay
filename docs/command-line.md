@@ -6,8 +6,10 @@ Run `samay --help` for the list of commands and options.
 | --- | --- |
 | `samay mcp` | run the MCP server over stdio |
 | `samay memory add\|search\|recent\|get\|delete` | manage project notes |
-| `samay failures search\|list\|record` | manage failed attempts |
-| `samay workflows search\|record` | manage workflows; `record` marks one verified only with `--evidence` |
+| `samay failures search\|list\|record\|link` | manage failed attempts and link one to its solution |
+| `samay workflows search\|record` | manage workflows; `record` marks one verified only with `--evidence`, and `--resolves-failure ID` links the failure it solved |
+| `samay hook claude` | handle one Claude Code hook event from stdin |
+| `samay hook install claude` | add the capture hooks to Claude Code's settings file |
 | `samay index` | index a folder |
 | `samay ask "PROMPT"` | run the agent on a prompt; needs a model server, or `--mock` |
 | `samay doctor` | check the settings and the database |
@@ -19,8 +21,11 @@ Run `samay --help` for the list of commands and options.
 | `--db FILE` | the database file |
 | `--data-dir DIR` | the data folder, which holds `samay.db` |
 | `--config FILE` | the settings file |
-| `--project-id ID` | the project; `index` and `ask` use the folder's name by default, and commands that store something use `default` |
+| `--project-id ID` | the project; `index`, `ask` and `hook claude` use the folder's name by default, and commands that store something use `default` |
 | `--limit N` | the most results to return |
+| `--workflow ID` | the workflow to link in `samay failures link` |
+| `--resolves-failure ID` | the failure that a new workflow solved |
+| `--settings FILE` | the Claude Code settings file for `samay hook install claude` (default `~/.claude/settings.json`) |
 | `--json` | print JSON |
 
 The exit code is 0 on success, including when a search finds nothing, 2 for wrong usage and 1 for other errors. Errors go to stderr.
@@ -37,6 +42,18 @@ Each hit has `record.title`, such as `guide.md [lines 12-40]`, `record.content` 
 Indexing again makes the index match the folder: changed files are replaced and deleted files are removed. Notes, workflows and failures don't change. Use one project id per folder, because indexing a second folder under the same id replaces the first one's index.
 
 At most 500 files are indexed unless `--max-files` is given, and files over 256 KB are skipped. JSON, YAML, TOML and CSS files are searchable by their first 1,500 characters only.
+
+## Capture hooks
+
+`samay hook install claude` adds the hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Existing settings and hooks are kept, and running it again changes nothing.
+
+The hook runs `samay hook claude` after Claude Code tool calls. It records failed `Bash`/shell commands, including `PostToolUseFailure` events and `PostToolUse` responses with a nonzero exit code. Successful commands, other tools and interrupted commands are ignored. The event's `cwd` folder name is the project id unless `--project-id` is passed in the hook command. The hook writes nothing on success; use `--json` on `samay hook claude` to print the stored failure.
+
+Common API keys, tokens, private keys, authorization headers and `password=...`-style assignments are replaced with `[REDACTED]` before any memory, workflow, failure or audit event is stored.
+
+## Linking a failure to its solution
+
+`samay failures link <failure-id> --workflow <workflow-id>` links a recorded failure to the workflow that solved it. The workflow must be in the same project. You can also link while recording the workflow with `samay workflows record ... --resolves-failure <failure-id>`. Search and list output, the `failure_search` and `failures_list` tools, and `project_context` show the linked workflow's result.
 
 ## Settings
 

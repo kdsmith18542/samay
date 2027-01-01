@@ -8,18 +8,19 @@ Every library depends only on `Samay.Core`, which knows nothing about SQLite or 
 | `Samay.Memory` | stores everything in one SQLite file, and searches it |
 | `Samay.Providers` | clients for OpenAI-compatible servers, Anthropic and embeddings, and a mock for tests |
 | `Samay.Tools` | file, read-only git and shell tools, and a code scan |
-| `Samay.Agent` | builds an agent from the settings; memory tools and the folder indexer |
+| `Samay.Agent` | builds an agent from the settings; memory tools, capture hooks and the folder indexer |
 | `Samay.Mcp` | the MCP server: JSON-RPC 2.0, one message per line, over stdin and stdout |
 
 ## Data
 
-The tables are `memories`, `workflows`, `failures` and `audit_events`. Older databases are upgraded when they are opened. A workflow is stored as verified only if it has evidence.
+The tables are `memories`, `workflows`, `failures` and `audit_events`. Older databases are upgraded when they are opened. A workflow is stored as verified only if it has evidence. A failure can store the id of the workflow that solved it.
 
 ## Search
 
 - **Notes and documents** are scored by vector similarity and by how many of the query's words they contain.
 - **Failures and workflows** are scored by shared words.
 - The built-in embedder hashes words into a vector. It works offline but mostly matches exact words. An embeddings server replaces it.
+- `Samay.Memory.RecallBenchmark` measures recall on reworded questions; the tests run it in CI for the built-in embedder.
 
 ## Indexing
 
@@ -32,8 +33,10 @@ Each file gets one entry with its first 1,500 characters. Longer code, Markdown,
 
 A new run replaces changed entries and removes those of deleted files, in one transaction. Entries of files that couldn't be read are kept.
 
-## Safety
+## Capture and safety
 
+- `samay hook claude` reads one Claude Code hook event from stdin and records failed shell commands as failures. `samay hook install claude` adds the hook to Claude Code's settings.
+- Common secrets are redacted before memories, workflows, failures and audit events are stored.
 - File tools resolve symbolic links first, and refuse paths outside the workspace.
 - Writing files and running shell commands must be turned on.
 - In offline mode, addresses that aren't on this machine are refused.

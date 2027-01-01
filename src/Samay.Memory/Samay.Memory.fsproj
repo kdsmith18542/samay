@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="Text.fs" />
     <Compile Include="HashEmbedder.fs" />
+    <Compile Include="RecallBenchmark.fs" />
     <Compile Include="SqliteMemoryStore.fs" />
   </ItemGroup>
 

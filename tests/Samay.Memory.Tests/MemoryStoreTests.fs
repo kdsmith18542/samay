@@ -102,8 +102,8 @@ let ``workflow search finds the most similar recorded workflow`` () : Task = tas
 let ``failures can be recorded and listed newest first`` () : Task = task {
     let store, _ = mkStore ()
     let learning = store :> ILearningStore
-    let! first = learning.RecordFailureAsync({ Id = 0L; ProjectId = "p1"; Title = "First failure"; Description = "d1"; Error = "e1"; Attempt = "a1"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
-    let! second = learning.RecordFailureAsync({ Id = 0L; ProjectId = "p1"; Title = "Second failure"; Description = "d2"; Error = "e2"; Attempt = "a2"; CreatedAt = DateTimeOffset.UtcNow }, CancellationToken.None)
+    let! first = learning.RecordFailureAsync({ Id = 0L; ProjectId = "p1"; Title = "First failure"; Description = "d1"; Error = "e1"; Attempt = "a1"; CreatedAt = DateTimeOffset.UtcNow; ResolvedByWorkflowId = None }, CancellationToken.None)
+    let! second = learning.RecordFailureAsync({ Id = 0L; ProjectId = "p1"; Title = "Second failure"; Description = "d2"; Error = "e2"; Attempt = "a2"; CreatedAt = DateTimeOffset.UtcNow; ResolvedByWorkflowId = None }, CancellationToken.None)
     Assert.True(second.Id > first.Id)
     let! items = learning.ListFailuresAsync(Some "p1", 10, CancellationToken.None)
     Assert.Equal(2, items.Length)
@@ -111,7 +111,7 @@ let ``failures can be recorded and listed newest first`` () : Task = task {
 }
 
 let private failure title description error attempt : FailureRecord =
-    { Id = 0L; ProjectId = "p1"; Title = title; Description = description; Error = error; Attempt = attempt; CreatedAt = DateTimeOffset.UtcNow }
+    { Id = 0L; ProjectId = "p1"; Title = title; Description = description; Error = error; Attempt = attempt; CreatedAt = DateTimeOffset.UtcNow; ResolvedByWorkflowId = None }
 
 [<Fact>]
 let ``failure search finds the matching attempt, not the newest`` () : Task = task {
@@ -161,6 +161,95 @@ let ``v1 databases gain the evidence column and keep their workflows`` () : Task
     let! found = learning.SearchWorkflowsAsync("old workflow", Some "p1", 5, CancellationToken.None)
     Assert.Equal("Old workflow", found.Head.Title)
     Assert.False(found.Head.Verified)
+}
+
+[<Fact>]
+let ``failure can be linked to the workflow that solved it`` () : Task = task {
+    let store, _ = mkStore ()
+    let learning = store :> ILearningStore
+    let! failure = learning.RecordFailureAsync(failure "Database locked" "Fix locked database" "SQLITE_BUSY: database is locked" "PRAGMA busy_timeout=5000", CancellationToken.None)
+    Assert.True(failure.ResolvedByWorkflowId.IsNone)
+    let! wf = learning.RecordWorkflowAsync(workflow "tests pass", CancellationToken.None)
+    let! linked = learning.LinkFailureToWorkflowAsync(failure.Id, wf.Id, CancellationToken.None)
+    Assert.True(linked)
+    let! loaded = learning.GetFailureAsync(failure.Id, CancellationToken.None)
+    Assert.Equal(Some wf.Id, loaded.Value.ResolvedByWorkflowId)
+    let! loadedWorkflow = learning.GetWorkflowAsync(wf.Id, CancellationToken.None)
+    Assert.Equal("Cache builds", loadedWorkflow.Value.Title)
+    let! searched = learning.SearchFailuresAsync("database locked", Some "p1", 5, CancellationToken.None)
+    Assert.Equal(Some wf.Id, searched.Head.ResolvedByWorkflowId)
+    let! listed = learning.ListFailuresAsync(Some "p1", 5, CancellationToken.None)
+    Assert.Equal(Some wf.Id, listed.Head.ResolvedByWorkflowId)
+    let! missing = learning.LinkFailureToWorkflowAsync(999L, wf.Id, CancellationToken.None)
+    Assert.False(missing)
+    let! otherProject = learning.RecordWorkflowAsync({ workflow "tests pass" with Id = 0L; ProjectId = "p2"; Title = "Other project" }, CancellationToken.None)
+    let! crossProject = learning.LinkFailureToWorkflowAsync(failure.Id, otherProject.Id, CancellationToken.None)
+    Assert.False(crossProject)
+    let! unchanged = learning.GetFailureAsync(failure.Id, CancellationToken.None)
+    Assert.Equal(Some wf.Id, unchanged.Value.ResolvedByWorkflowId)
+}
+
+[<Fact>]
+let ``v2 databases gain the failure link column and keep their failures`` () : Task = task {
+    let db = mkDbPath ()
+    Directory.CreateDirectory(Path.GetDirectoryName db) |> ignore
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <-
+            "CREATE TABLE workflows (Id INTEGER PRIMARY KEY AUTOINCREMENT, ProjectId TEXT NOT NULL, Title TEXT NOT NULL, Description TEXT NOT NULL, Plan TEXT NOT NULL, Result TEXT NOT NULL, Tags TEXT NOT NULL, Verified INTEGER NOT NULL, Evidence TEXT NOT NULL DEFAULT '', CreatedAt TEXT NOT NULL);
+             CREATE TABLE failures (Id INTEGER PRIMARY KEY AUTOINCREMENT, ProjectId TEXT NOT NULL, Title TEXT NOT NULL, Description TEXT NOT NULL, Error TEXT NOT NULL, Attempt TEXT NOT NULL, CreatedAt TEXT NOT NULL);
+             INSERT INTO failures (ProjectId, Title, Description, Error, Attempt, CreatedAt) VALUES ('p1', 'Old failure', 'd', 'e', 'a', '2026-01-01T00:00:00.0000000+00:00')"
+        cmd.ExecuteNonQuery() |> ignore
+    let learning = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient) :> ILearningStore
+    let! found = learning.ListFailuresAsync(Some "p1", 5, CancellationToken.None)
+    Assert.Equal(1, found.Length)
+    Assert.Equal("Old failure", found.Head.Title)
+    Assert.True(found.Head.ResolvedByWorkflowId.IsNone)
+    let! wf = learning.RecordWorkflowAsync(workflow "tests pass", CancellationToken.None)
+    let! linked = learning.LinkFailureToWorkflowAsync(found.Head.Id, wf.Id, CancellationToken.None)
+    Assert.True(linked)
+    let! reloaded = learning.GetFailureAsync(found.Head.Id, CancellationToken.None)
+    Assert.Equal(Some wf.Id, reloaded.Value.ResolvedByWorkflowId)
+}
+
+[<Fact>]
+let ``secrets are redacted before memories, workflows, failures and audit events are stored`` () : Task = task {
+    let store, _ = mkStore ()
+    let memoryStore = store :> IMemoryStore
+    let learning = store :> ILearningStore
+    let audit = store :> IAuditLog
+    let secret = "sk-proj-1234567890abcdefXYZ"
+    let m = { memory "p1" "note" "Deploy key" ("OPENAI_API_KEY=" + secret) with Content = "OPENAI_API_KEY=" + secret }
+    let! savedMemory = memoryStore.StoreAsync(m, CancellationToken.None)
+    Assert.DoesNotContain(secret, savedMemory.Content)
+    Assert.Contains("OPENAI_API_KEY=[REDACTED]", savedMemory.Content)
+    let! got = memoryStore.GetAsync(savedMemory.Id, CancellationToken.None)
+    Assert.DoesNotContain(secret, got.Value.Content)
+
+    let! savedWorkflow =
+        learning.RecordWorkflowAsync(
+            { workflow "ran with token ghp_1234567890abcdefghij1234567890" with
+                Plan = "Use Authorization: Bearer abcdef1234567890" },
+            CancellationToken.None)
+    Assert.True(savedWorkflow.Verified)
+    Assert.DoesNotContain("ghp_", savedWorkflow.Evidence)
+    Assert.DoesNotContain("abcdef1234567890", savedWorkflow.Plan)
+
+    let! savedFailure =
+        learning.RecordFailureAsync(
+            { failure "Auth failed" "Call API" "password=hunter2" "curl --token=supersecret123" with
+                Title = "Failed with " + secret },
+            CancellationToken.None)
+    Assert.DoesNotContain(secret, savedFailure.Title)
+    Assert.DoesNotContain("hunter2", savedFailure.Error)
+    Assert.DoesNotContain("supersecret123", savedFailure.Attempt)
+
+    let evt = { Timestamp = DateTimeOffset.UtcNow; Actor = "tester"; Action = "test.action"; Resource = "/tmp/x"; Outcome = "ok"; Detail = "Authorization: Bearer abcdef1234567890" }
+    do! audit.WriteAsync(evt, CancellationToken.None)
+    let! events = audit.ListAsync(1, CancellationToken.None)
+    Assert.DoesNotContain("abcdef1234567890", events.Head.Detail)
 }
 
 [<Fact>]

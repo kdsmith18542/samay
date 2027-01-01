@@ -58,7 +58,7 @@ let ``initialize, tools/list and tools/call roundtrip over stdio framing`` () =
         listResp.["result"].["tools"].AsArray()
         |> Seq.map (fun t -> t.["name"].GetValue<string>())
         |> Set.ofSeq
-    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failures_list"; "project_context" ] do
+    for expected in [ "memory_store"; "memory_search"; "memory_recent"; "memory_get"; "memory_delete"; "workflow_record"; "workflow_search"; "failure_record"; "failure_search"; "failure_link"; "failures_list"; "project_context" ] do
         Assert.Contains(expected, toolNames)
 
     let storeResp = findId responses 3
@@ -127,6 +127,35 @@ let ``recorded failures surface in failure_search and project_context`` () =
     Assert.Contains("## Known failed attempts", context)
     Assert.Contains("Raise busy timeout", context)
     Assert.True((findId responses 4).["result"].["isError"].GetValue<bool>())
+
+[<Fact>]
+let ``failure_link links a failure and failure_search shows the solving workflow`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Database is locked","description":"Run migrations","error":"SQLITE_BUSY database is locked","attempt":"sqlite3 app.db migrate"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow_record","arguments":{"projectId":"p1","title":"Enable WAL and busy timeout","description":"Fix locked database","plan":"Set WAL mode","result":"PRAGMA busy_timeout=5000 fixed the lock","evidence":"12 tests pass"}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"failure_link","arguments":{"failureId":1,"workflowId":1}}}"""
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"failure_search","arguments":{"projectId":"p1","query":"database locked"}}}"""
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"failure_link","arguments":{"failureId":999,"workflowId":1}}}"""
+        ]
+    Assert.Contains("Linked failure #1 to workflow #1", toolText (findId responses 3))
+    let search = toolText (findId responses 4)
+    Assert.Contains("Solved by workflow #1", search)
+    Assert.Contains("busy_timeout=5000", search)
+    Assert.True((findId responses 5).["result"].["isError"].GetValue<bool>())
+
+[<Fact>]
+let ``workflow_record can link the failure it solved in the same call`` () =
+    let server = mkServer ()
+    let responses =
+        runSession server [
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"failure_record","arguments":{"projectId":"p1","title":"Broken build","description":"Build failed","error":"error CS1002","attempt":"dotnet build"}}}"""
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow_record","arguments":{"projectId":"p1","title":"Fix missing semicolon","description":"Build fix","plan":"Add semicolon","result":"dotnet build passed","evidence":"dotnet build","resolvesFailureId":1}}}"""
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"failures_list","arguments":{"projectId":"p1"}}}"""
+        ]
+    Assert.Contains("linked failure #1", toolText (findId responses 2))
+    Assert.Contains("Solved by workflow #1", toolText (findId responses 3))
 
 [<Fact>]
 let ``workflow_record reports whether evidence made it verified`` () =

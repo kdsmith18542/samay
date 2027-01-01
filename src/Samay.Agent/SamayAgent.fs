@@ -55,7 +55,8 @@ type SamayAgent(
         let! hits = memory.SearchAsync({ Query = query; ProjectId = Some projectId; Kind = None; Limit = limit }, ct)
         let! workflows = learning.SearchWorkflowsAsync(query, Some projectId, limit, ct)
         let! failures = learning.SearchFailuresAsync(query, Some projectId, limit, ct)
-        return Formatting.formatContext hits workflows failures
+        let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning failures ct
+        return Formatting.formatContextWithSolutions hits workflows withSolutions
     }
 
 /// Factory functions for building a Samay agent from configuration or explicit components.
