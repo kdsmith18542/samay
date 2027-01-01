@@ -3,6 +3,7 @@ module Samay.Cli.Program
 open System
 open System.IO
 open System.Text.Json
+open System.Text.Json.Nodes
 open System.Threading
 open System.Threading.Tasks
 open Samay.Core
@@ -21,8 +22,8 @@ Commands:
   ask        Run the toolkit agent on a prompt
   memory     Manage project memory: add | search | recent | get | delete
   index      Index a project into the Brain: index [--project <dir>] [--project-id <id>]
-  workflows  Recorded workflows: search <query> | record (verified only with --evidence)
-  failures   Failed attempts: search <query> | list | record | link <failure-id> --workflow <workflow-id>
+  workflows  Recorded workflows: search <query> | record (verified only with --evidence) | get <id>
+  failures   Failed attempts: search <query> | list | record | get <id> | link <failure-id> --workflow <workflow-id>
   stats      Summarize memories, failures, repeated failures and workflows: stats [--project-id <id>] [--since 7d|2027-01-01]
   backup     Back up the SQLite database consistently: backup <path>
   hook       Claude Code capture hooks: hook claude | hook install claude | hook uninstall claude
@@ -420,6 +421,21 @@ let private runWorkflows (p: ParsedArgs) : Task<int> = task {
             if hasFlag "--json" p then printResultJson (box items)
             else printfn "%s" (Formatting.formatWorkflows items)
             return 0
+        | "get" ->
+            match rest |> List.tryHead |> Option.bind parseId with
+            | None ->
+                eprintfn "Usage: samay workflows get <id> [--json]"
+                return 2
+            | Some id ->
+                let! item = learning.GetWorkflowAsync(id, CancellationToken.None)
+                match item with
+                | Some workflow ->
+                    if hasFlag "--json" p then printResultJson (box workflow)
+                    else printfn "%s" (Formatting.formatWorkflow workflow)
+                    return 0
+                | None ->
+                    eprintfn "Workflow not found: %d" id
+                    return 1
         | "record" ->
             let title = flagOpt "--title" p |> Option.defaultValue ""
             let plan = flagOpt "--plan" p |> Option.defaultValue ""
@@ -483,7 +499,7 @@ let private runWorkflows (p: ParsedArgs) : Task<int> = task {
                             else printfn "Recorded workflow #%d (%s): %s" saved.Id (if saved.Verified then "verified" else "unverified") saved.Title
                             return 0
         | _ ->
-            eprintfn "Usage: samay workflows <search|record> ..."
+            eprintfn "Usage: samay workflows <search|record|get> ..."
             return 2
     with ex ->
         eprintfn "Error: %s" ex.Message
@@ -527,6 +543,26 @@ let private runFailures (p: ParsedArgs) : Task<int> = task {
                 let! withSolutions = Formatting.resolveFailureWorkflowsAsync learning items CancellationToken.None
                 printfn "%s" (Formatting.formatFailuresWithSolutions withSolutions)
             return 0
+        | "get" ->
+            match rest |> List.tryHead |> Option.bind parseId with
+            | None ->
+                eprintfn "Usage: samay failures get <id> [--json]"
+                return 2
+            | Some id ->
+                let! item = learning.GetFailureAsync(id, CancellationToken.None)
+                match item with
+                | Some failure ->
+                    if hasFlag "--json" p then printResultJson (box failure)
+                    else
+                        let! workflow =
+                            match failure.ResolvedByWorkflowId with
+                            | Some workflowId -> learning.GetWorkflowAsync(workflowId, CancellationToken.None)
+                            | None -> Task.FromResult None
+                        printfn "%s" (Formatting.formatFailureWithSolution failure workflow)
+                    return 0
+                | None ->
+                    eprintfn "Failure not found: %d" id
+                    return 1
         | "link" ->
             let failureId = rest |> List.tryHead |> Option.bind parseId
             let workflowId =
@@ -566,7 +602,7 @@ let private runFailures (p: ParsedArgs) : Task<int> = task {
                 else printfn "Recorded failure #%d: %s" saved.Id saved.Title
                 return 0
         | _ ->
-            eprintfn "Usage: samay failures <search|list|record|link> ..."
+            eprintfn "Usage: samay failures <search|list|record|get|link> ..."
             return 2
     with ex ->
         eprintfn "Error: %s" ex.Message
@@ -676,7 +712,7 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
             flagOpt "--settings" p
             |> Option.defaultValue (ClaudeCodeHooks.defaultSettingsPath ())
             |> Path.GetFullPath
-        let hookInstalled = ClaudeCodeHooks.isClaudeHookInstalled settingsPath "samay hook claude"
+        let hookInstalled = ClaudeCodeHooks.isClaudeHookInstalled settingsPath (hookCommand p)
         let embeddingDesc =
             match config.Embeddings with
             | Some e when not (String.IsNullOrWhiteSpace e.Kind) && e.Kind.Trim().Equals("local", StringComparison.OrdinalIgnoreCase) ->
@@ -685,17 +721,41 @@ let private runDoctor (p: ParsedArgs) : Task<int> = task {
                 sprintf "built-in hash embedder (%d dims, offline)" embedder.Dimensions
             | Some e -> sprintf "http %s (%s)" e.BaseUrl e.Model
             | None -> sprintf "built-in local neural embedder (%d dims, offline)" embedder.Dimensions
-        printfn "Samay doctor"
-        printfn "  data dir   : %s" config.DataDir
-        printfn "  database   : %s (ok, reachable)" config.DbPath
-        printfn "  memories   : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
-        printfn "  failures   : %d (%d repeated, %d linked)" stats.Failures stats.RepeatedFailures stats.LinkedFailures
-        printfn "  workflows  : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
-        printfn "  offline    : %b" config.Offline
-        printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
-        printfn "  embeddings : %s" embeddingDesc
-        printfn "  claude hook: %s (%s)" (if hookInstalled then "installed" else "not installed") settingsPath
-        printfn "  tools      : %s" (Samay.Tools.DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell |> List.map (fun t -> t.Schema.Name) |> String.concat ", ")
+        let toolNames =
+            Samay.Tools.DefaultTools.forPolicy config.Tools.AllowWrite config.Tools.AllowShell
+            |> List.map (fun tool -> tool.Schema.Name)
+        if hasFlag "--json" p then
+            let report = JsonObject()
+            report.["dataDir"] <- JsonValue.Create(config.DataDir)
+            report.["dbPath"] <- JsonValue.Create(config.DbPath)
+            report.["databaseOk"] <- JsonValue.Create(true)
+            report.["offline"] <- JsonValue.Create(config.Offline)
+            let provider = JsonObject()
+            provider.["kind"] <- JsonValue.Create(config.Provider.Kind)
+            provider.["baseUrl"] <- JsonValue.Create(config.Provider.BaseUrl)
+            provider.["model"] <- JsonValue.Create(config.Provider.Model)
+            report.["provider"] <- provider
+            report.["embeddings"] <- JsonValue.Create(embeddingDesc)
+            report.["hookInstalled"] <- JsonValue.Create(hookInstalled)
+            report.["hookSettingsPath"] <- JsonValue.Create(settingsPath)
+            report.["hookCommand"] <- JsonValue.Create(hookCommand p)
+            report.["stats"] <- JsonSerializer.SerializeToNode(stats, Config.jsonOptions)
+            let tools = JsonArray()
+            for name in toolNames do tools.Add(JsonValue.Create(name))
+            report.["tools"] <- tools
+            printResultJson (box report)
+        else
+            printfn "Samay doctor"
+            printfn "  data dir   : %s" config.DataDir
+            printfn "  database   : %s (ok, reachable)" config.DbPath
+            printfn "  memories   : %d (%d notes, %d index entries)" stats.Memories stats.Notes stats.IndexEntries
+            printfn "  failures   : %d (%d repeated, %d linked)" stats.Failures stats.RepeatedFailures stats.LinkedFailures
+            printfn "  workflows  : %d (%d verified)" stats.Workflows stats.VerifiedWorkflows
+            printfn "  offline    : %b" config.Offline
+            printfn "  provider   : %s %s model=%s" config.Provider.Kind config.Provider.BaseUrl config.Provider.Model
+            printfn "  embeddings : %s" embeddingDesc
+            printfn "  claude hook: %s (%s)" (if hookInstalled then "installed" else "not installed") settingsPath
+            printfn "  tools      : %s" (String.concat ", " toolNames)
         return 0
     with ex ->
         eprintfn "Doctor failed: %s" ex.Message

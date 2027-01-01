@@ -144,6 +144,14 @@ let checks () =
     checkContains "samay doctor" "built-in local neural embedder" out
     checkContains "samay doctor" "claude hook:" out
     checkContains "samay doctor" "failures   : 0" out
+    let code, out, err =
+        run tempRoot toolPath
+            [ "doctor"; "--config"; configPath; "--data-dir"; dataDir; "--mock"
+              "--settings"; Path.Combine(tempRoot, "no-claude-settings.json"); "--json" ]
+            None 60000
+    checkExit "samay doctor --json" code out err
+    checkContains "samay doctor --json" "\"hookInstalled\": false" out
+    checkContains "samay doctor --json" "\"stats\":" out
     let doctorDb = Path.Combine(dataDir, "samay.db")
     if not (File.Exists doctorDb) then fail (sprintf "samay doctor did not create %s" doctorDb)
     ok "samay doctor creates and reaches the SQLite database offline"
@@ -226,6 +234,13 @@ let checks () =
               "--resolves-failure"; "2"] @ linkCommon) None 60000
     checkExit "samay workflows record --resolves-failure" code out err
     checkContains "samay workflows record --resolves-failure" "linked failure #2" out
+    let code, out, err = run tempRoot toolPath (["failures"; "get"; "1"] @ linkCommon) None 60000
+    checkExit "samay failures get" code out err
+    checkContains "samay failures get" "Database locked" out
+    checkContains "samay failures get" "Solved by workflow #1" out
+    let code, out, err = run tempRoot toolPath (["workflows"; "get"; "1"; "--json"] @ linkCommon) None 60000
+    checkExit "samay workflows get" code out err
+    checkContains "samay workflows get" "\"title\": \"Enable busy timeout\"" out
     ok "samay failures link and workflow --resolves-failure link a failure to its solution"
 
     let code, out, err = run tempRoot toolPath (["stats"; "--json"] @ linkCommon) None 60000
@@ -288,6 +303,13 @@ let checks () =
         run tempRoot toolPath [ "hook"; "install"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
     checkExit "samay hook install custom command" code out err
     checkContains "hook install custom command" customCommand (File.ReadAllText settingsPath)
+    let code, out, err =
+        run tempRoot toolPath
+            [ "doctor"; "--config"; configPath; "--data-dir"; dataDir; "--mock"
+              "--settings"; settingsPath; "--hook-command"; customCommand; "--json" ]
+            None 60000
+    checkExit "doctor custom hook" code out err
+    checkContains "doctor custom hook" "\"hookInstalled\": true" out
     let code, out, err =
         run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath; "--hook-command"; customCommand ] None 30000
     checkExit "samay hook uninstall custom command" code out err

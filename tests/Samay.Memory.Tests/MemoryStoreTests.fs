@@ -274,7 +274,7 @@ let ``secrets are redacted before memories, workflows, failures and audit events
 
 [<Fact>]
 let ``local neural embedder finds reworded failures and workflows`` () : Task = task {
-    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let store, db = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
     let learning = store :> ILearningStore
     let! _ = learning.RecordFailureAsync(failure "Raise SQLite busy timeout" "Fix locked database" "SQLITE_BUSY: database is locked when writers overlap" "PRAGMA busy_timeout=5000", CancellationToken.None)
     let! _ = learning.RecordFailureAsync(failure "Upgrade React" "Fix hydration in the header" "Text content mismatch" "npm install react@latest", CancellationToken.None)
@@ -305,6 +305,24 @@ let ``local neural embedder finds reworded failures and workflows`` () : Task = 
     let! workflows = learning.SearchWorkflowsAsync("sqlite database writer lock", Some "p1", 5, CancellationToken.None)
     Assert.NotEmpty workflows
     Assert.Equal(firstWorkflow.Id, workflows.Head.Id)
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- "UPDATE workflows SET Embedding = NULL WHERE Id = $id"
+        cmd.Parameters.AddWithValue("$id", firstWorkflow.Id) |> ignore
+        cmd.ExecuteNonQuery() |> ignore
+    let! refound = learning.SearchWorkflowsAsync("sqlite database writer lock", Some "p1", 5, CancellationToken.None)
+    Assert.NotEmpty refound
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- "SELECT Embedding FROM workflows WHERE Id = $id"
+        cmd.Parameters.AddWithValue("$id", firstWorkflow.Id) |> ignore
+        use reader = cmd.ExecuteReader()
+        Assert.True(reader.Read())
+        Assert.False(reader.IsDBNull 0)
 }
 
 [<Fact>]
@@ -322,6 +340,15 @@ let ``failures stored before embeddings existed are still searched by meaning`` 
     let! hits = learning.SearchFailuresAsync("why can't sqlite write concurrently", Some "p1", 5, CancellationToken.None)
     Assert.NotEmpty hits
     Assert.Equal(stored.Id, hits.Head.Id)
+    do
+        use conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db)
+        conn.Open()
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- "SELECT Embedding FROM failures WHERE Id = $id"
+        cmd.Parameters.AddWithValue("$id", stored.Id) |> ignore
+        use reader = cmd.ExecuteReader()
+        Assert.True(reader.Read())
+        Assert.False(reader.IsDBNull 0)
 }
 
 [<Fact>]
@@ -396,6 +423,18 @@ let ``concurrent writers wait instead of failing with database locked`` () : Tas
     let! _ = Task.WhenAll(writes)
     let! all = (first :> ILearningStore).ListFailuresAsync(Some "p1", 100, CancellationToken.None)
     Assert.Equal(20, all.Length)
+}
+
+[<Fact>]
+let ``project stats compare timestamps in UTC`` () : Task = task {
+    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let learning = store :> ILearningStore
+    let statsStore = store :> IStatsStore
+    let instant = DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero)
+    let storedWithOffset = instant.ToOffset(TimeSpan.FromHours(-8.0))
+    let! _ = learning.RecordFailureAsync({ failure "Offset failure" "d" "e" "a" with CreatedAt = storedWithOffset }, CancellationToken.None)
+    let! stats = statsStore.GetProjectStatsAsync(Some "p1", Some (instant.AddHours(-6.0)), CancellationToken.None)
+    Assert.Equal(1, stats.Failures)
 }
 
 [<Fact>]

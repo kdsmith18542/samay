@@ -60,6 +60,30 @@ let ``indexes files, extracts symbols and chunks large code files`` () : Task = 
 }
 
 [<Fact>]
+let ``indexes additional text and code file types`` () : Task = task {
+    let root = mkTempDir ()
+    File.WriteAllText(Path.Combine(root, "notes.txt"), "Plain text notes about zanzibar.")
+    File.WriteAllText(Path.Combine(root, "main.kt"), "fun main() { println(\"hello\") }")
+    File.WriteAllText(Path.Combine(root, "app.rb"), "def greet(name)\n  puts name\nend")
+    File.WriteAllText(Path.Combine(root, "page.mdx"), "# Title\nSome docs")
+    let memory = mkStore () :> IMemoryStore
+    let! result = ProjectIndexer.indexProjectAsync memory "p1" root 100 CancellationToken.None
+    Assert.Equal(4, result.FilesIndexed)
+    let! records =
+        memory.ListByKindAsync(
+            "p1",
+            [ MemoryKinds.ProjectIndex; MemoryKinds.CodeChunk; MemoryKinds.DocChunk ],
+            CancellationToken.None)
+    let byTitle title = records |> List.find (fun record -> record.Title = title)
+    Assert.Contains("text", (byTitle "notes.txt").Tags)
+    Assert.Contains("kotlin", (byTitle "main.kt").Tags)
+    Assert.Contains("ruby", (byTitle "app.rb").Tags)
+    Assert.Contains("markdown", (byTitle "page.mdx").Tags)
+    let! hits = memory.SearchAsync({ Query = "zanzibar"; ProjectId = Some "p1"; Kind = None; Limit = 5 }, CancellationToken.None)
+    Assert.Contains(hits, fun hit -> hit.Record.Title = "notes.txt")
+}
+
+[<Fact>]
 let ``indexed files are searchable through hybrid memory search`` () : Task = task {
     let root = createSampleProject ()
     let store = mkStore ()
