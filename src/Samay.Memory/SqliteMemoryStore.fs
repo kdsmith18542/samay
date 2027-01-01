@@ -21,6 +21,10 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
     let openConn () =
         let conn = new SqliteConnection(connString)
         conn.Open()
+        // Wait for other processes (for example the capture hook) instead of failing with "database is locked".
+        use cmd = conn.CreateCommand()
+        cmd.CommandText <- "PRAGMA busy_timeout=5000;"
+        cmd.ExecuteNonQuery() |> ignore
         conn
 
     let encodeTags (tags: string list) = JsonSerializer.Serialize(tags)

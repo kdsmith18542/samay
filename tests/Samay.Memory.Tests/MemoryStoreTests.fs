@@ -378,6 +378,24 @@ let ``project stats can be limited to a recent time window`` () : Task = task {
 }
 
 [<Fact>]
+let ``concurrent writers wait instead of failing with database locked`` () : Task = task {
+    let db = mkDbPath ()
+    let first = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient)
+    let second = SqliteMemoryStore(db, HashEmbedder() :> IEmbeddingClient)
+    (first :> IMemoryStore).InitializeAsync(CancellationToken.None).GetAwaiter().GetResult()
+    let writes =
+        [ for i in 1 .. 20 ->
+            task {
+                let target = if i % 2 = 0 then first :> ILearningStore else second :> ILearningStore
+                let! _ = target.RecordFailureAsync(failure (sprintf "Concurrent failure %d" i) "d" "e" "a", CancellationToken.None)
+                return ()
+            } ]
+    let! _ = Task.WhenAll(writes)
+    let! all = (first :> ILearningStore).ListFailuresAsync(Some "p1", 100, CancellationToken.None)
+    Assert.Equal(20, all.Length)
+}
+
+[<Fact>]
 let ``query tokens drop filler words unless nothing else is left`` () =
     Assert.Equal<string list>([ "users"; "log" ], Text.queryTokens "how do users log in")
     Assert.Equal<string list>([ "how"; "do"; "we" ], Text.queryTokens "how do we")

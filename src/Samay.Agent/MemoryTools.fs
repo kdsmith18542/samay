@@ -16,6 +16,17 @@ module MemoryTools =
         | true, v -> Some v
         | _ -> None
 
+    let private tryInt64 (s: string) =
+        match System.Int64.TryParse(s.Trim()) with
+        | true, n -> Some n
+        | _ -> None
+
+    let private splitTags (s: string) =
+        s.Split([| ','; ';' |], System.StringSplitOptions.RemoveEmptyEntries)
+        |> Array.map (fun x -> x.Trim())
+        |> Array.filter (fun x -> x <> "")
+        |> List.ofArray
+
     type private StoreMemoryTool(memory: IMemoryStore) =
         interface ITool with
             member _.Schema = {
@@ -127,11 +138,113 @@ module MemoryTools =
                     return { Output = "failure_search requires 'query'"; IsError = true }
             }
 
+    type private RecordWorkflowTool(learning: ILearningStore) =
+        interface ITool with
+            member _.Schema = {
+                Name = "workflow_record"
+                Description = "Record a task workflow (plan and outcome) for this project. It counts as verified only when evidence is supplied."
+                Parameters = [
+                    { Name = "title"; Type = "string"; Description = "Task title"; Required = true }
+                    { Name = "description"; Type = "string"; Description = "Task description"; Required = false }
+                    { Name = "plan"; Type = "string"; Description = "Plan or approach followed"; Required = true }
+                    { Name = "result"; Type = "string"; Description = "Outcome or final solution"; Required = false }
+                    { Name = "evidence"; Type = "string"; Description = "What proved it worked, such as a passing test run or commit"; Required = false }
+                    { Name = "tags"; Type = "string"; Description = "Comma-separated tags"; Required = false }
+                    { Name = "resolves_failure_id"; Type = "integer"; Description = "Id of a failure this workflow solved"; Required = false }
+                ]
+            }
+            member _.ExecuteAsync(args, ctx) = task {
+                match Map.tryFind "title" args, Map.tryFind "plan" args with
+                | Some title, Some plan when not (System.String.IsNullOrWhiteSpace title) && not (System.String.IsNullOrWhiteSpace plan) ->
+                    let evidence = Map.tryFind "evidence" args |> Option.defaultValue "" |> fun s -> s.Trim()
+                    let workflow = {
+                        Id = 0L
+                        ProjectId = ctx.ProjectId
+                        Title = title
+                        Description = Map.tryFind "description" args |> Option.defaultValue ""
+                        Plan = plan
+                        Result = Map.tryFind "result" args |> Option.defaultValue ""
+                        Tags = Map.tryFind "tags" args |> Option.map splitTags |> Option.defaultValue []
+                        Verified = not (System.String.IsNullOrWhiteSpace evidence)
+                        Evidence = evidence
+                        CreatedAt = System.DateTimeOffset.UtcNow
+                    }
+                    let! saved = learning.RecordWorkflowAsync(workflow, ctx.CancellationToken)
+                    let status = if saved.Verified then "verified" else "unverified: no evidence given"
+                    match Map.tryFind "resolves_failure_id" args |> Option.bind tryInt64 |> Option.filter (fun n -> n > 0L) with
+                    | Some failureId ->
+                        let! linked = learning.LinkFailureToWorkflowAsync(failureId, saved.Id, ctx.CancellationToken)
+                        if linked then
+                            return { Output = sprintf "Recorded workflow #%d (%s): %s and linked failure #%d" saved.Id status saved.Title failureId; IsError = false }
+                        else
+                            return { Output = sprintf "Recorded workflow #%d (%s): %s; failure #%d was not found in the same project and was not linked" saved.Id status saved.Title failureId; IsError = false }
+                    | None ->
+                        return { Output = sprintf "Recorded workflow #%d (%s): %s" saved.Id status saved.Title; IsError = false }
+                | _ ->
+                    return { Output = "workflow_record requires non-empty 'title' and 'plan'"; IsError = true }
+            }
+
+    type private RecordFailureTool(learning: ILearningStore) =
+        interface ITool with
+            member _.Schema = {
+                Name = "failure_record"
+                Description = "Record a failed attempt (what was tried and why it failed) so future runs can avoid repeating it."
+                Parameters = [
+                    { Name = "title"; Type = "string"; Description = "Short title"; Required = true }
+                    { Name = "description"; Type = "string"; Description = "What was being attempted"; Required = false }
+                    { Name = "error"; Type = "string"; Description = "Why it failed"; Required = true }
+                    { Name = "attempt"; Type = "string"; Description = "The failing attempt, code or command"; Required = false }
+                ]
+            }
+            member _.ExecuteAsync(args, ctx) = task {
+                match Map.tryFind "title" args, Map.tryFind "error" args with
+                | Some title, Some error when not (System.String.IsNullOrWhiteSpace title) && not (System.String.IsNullOrWhiteSpace error) ->
+                    let failure = {
+                        Id = 0L
+                        ProjectId = ctx.ProjectId
+                        Title = title
+                        Description = Map.tryFind "description" args |> Option.defaultValue ""
+                        Error = error
+                        Attempt = Map.tryFind "attempt" args |> Option.defaultValue ""
+                        CreatedAt = System.DateTimeOffset.UtcNow
+                        ResolvedByWorkflowId = None
+                    }
+                    let! saved = learning.RecordFailureAsync(failure, ctx.CancellationToken)
+                    return { Output = sprintf "Recorded failure #%d: %s" saved.Id saved.Title; IsError = false }
+                | _ ->
+                    return { Output = "failure_record requires non-empty 'title' and 'error'"; IsError = true }
+            }
+
+    type private FailureLinkTool(learning: ILearningStore) =
+        interface ITool with
+            member _.Schema = {
+                Name = "failure_link"
+                Description = "Link a recorded failure to the workflow that solved it."
+                Parameters = [
+                    { Name = "failure_id"; Type = "integer"; Description = "Id of the failed attempt"; Required = true }
+                    { Name = "workflow_id"; Type = "integer"; Description = "Id of the workflow that solved it"; Required = true }
+                ]
+            }
+            member _.ExecuteAsync(args, ctx) = task {
+                match Map.tryFind "failure_id" args |> Option.bind tryInt64, Map.tryFind "workflow_id" args |> Option.bind tryInt64 with
+                | Some failureId, Some workflowId when failureId > 0L && workflowId > 0L ->
+                    let! linked = learning.LinkFailureToWorkflowAsync(failureId, workflowId, ctx.CancellationToken)
+                    if linked then
+                        return { Output = sprintf "Linked failure #%d to workflow #%d" failureId workflowId; IsError = false }
+                    else
+                        return { Output = sprintf "Failure #%d or workflow #%d was not found in the same project" failureId workflowId; IsError = true }
+                | _ ->
+                    return { Output = "failure_link requires positive integer 'failure_id' and 'workflow_id'"; IsError = true }
+            }
+
     /// Tools bound to the agent's memory and learning stores.
     let create (memory: IMemoryStore) (learning: ILearningStore) : ITool list =
         [
             StoreMemoryTool(memory) :> ITool
             SearchMemoryTool(memory) :> ITool
+            RecordWorkflowTool(learning) :> ITool
             SearchWorkflowsTool(learning) :> ITool
+            RecordFailureTool(learning) :> ITool
             SearchFailuresTool(learning) :> ITool
+            FailureLinkTool(learning) :> ITool
         ]

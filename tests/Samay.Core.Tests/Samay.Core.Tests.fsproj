@@ -15,6 +15,7 @@
     <Compile Include="ProjectIndexerTests.fs" />
     <Compile Include="RedactionTests.fs" />
     <Compile Include="CaptureTests.fs" />
+    <Compile Include="MemoryToolsTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

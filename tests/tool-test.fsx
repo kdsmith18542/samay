@@ -142,6 +142,8 @@ let checks () =
     checkContains "samay doctor" "ok, reachable" out
     checkContains "samay doctor" "provider   : mock" out
     checkContains "samay doctor" "built-in local neural embedder" out
+    checkContains "samay doctor" "claude hook:" out
+    checkContains "samay doctor" "failures   : 0" out
     let doctorDb = Path.Combine(dataDir, "samay.db")
     if not (File.Exists doctorDb) then fail (sprintf "samay doctor did not create %s" doctorDb)
     ok "samay doctor creates and reaches the SQLite database offline"
@@ -256,7 +258,19 @@ let checks () =
     let finalSettings = File.ReadAllText settingsPath
     let hookCount = (finalSettings.Length - finalSettings.Replace("samay hook claude", "").Length) / "samay hook claude".Length
     if hookCount <> 2 then fail (sprintf "hook install wrote %d hook commands, expected 2" hookCount)
-    ok "samay hook install claude merges into settings without duplicates"
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath ] None 30000
+    checkExit "samay hook uninstall claude" code out err
+    checkContains "hook uninstall" "Removed Claude Code hooks" out
+    let removedSettings = File.ReadAllText settingsPath
+    if removedSettings.Contains("samay hook claude", StringComparison.Ordinal) then
+        fail "samay hook uninstall claude left the hook command in settings"
+    checkContains "hook uninstall" "dark" removedSettings
+    let code, out, err =
+        run tempRoot toolPath [ "hook"; "uninstall"; "claude"; "--settings"; settingsPath ] None 30000
+    checkExit "samay hook uninstall claude again" code out err
+    checkContains "hook uninstall again" "No Claude Code hooks found" out
+    ok "samay hook install and uninstall merge into settings without duplicates"
 
     let docs = Path.Combine(tempRoot, "docs")
     Directory.CreateDirectory docs |> ignore
