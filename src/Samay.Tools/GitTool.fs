@@ -6,10 +6,11 @@ open System.IO
 open System.Threading.Tasks
 open Samay.Core
 
-/// Runs git without the programs that a repository names in its own settings or hooks folder.
+/// Runs git without the programs that a repository names in its own settings or hooks folder, and only on its own files.
 /// Programs from the user's own git settings, such as Git LFS, still run.
 module private GitRunner =
 
+    /// A reason not to run git, in words for the model.
     exception GitUnavailable of string
 
     /// The full path of git. Starting it by name alone could pick a file called git in the current folder.
@@ -37,7 +38,7 @@ module private GitRunner =
     ]
 
     /// Start git with extra settings that win over the repository's, and no network access.
-    let private start (ctx: ToolContext) (settings: (string * string) list) (gitArgs: string list) = task {
+    let private start (ctx: ToolContext) (workTree: string option) (settings: (string * string) list) (gitArgs: string list) = task {
         match gitPath.Value with
         | None -> return raise (GitUnavailable "git was not found on PATH")
         | Some path ->
@@ -49,6 +50,8 @@ module private GitRunner =
             psi.UseShellExecute <- false
             psi.Environment["GIT_NO_LAZY_FETCH"] <- "1"
             psi.Environment["GIT_ALLOW_PROTOCOL"] <- "none"
+            psi.Environment["LANGUAGE"] <- "en"
+            workTree |> Option.iter (fun path -> psi.Environment["GIT_WORK_TREE"] <- path)
             // Added after any settings that the environment already passes this way.
             let first =
                 match Int32.TryParse(Environment.GetEnvironmentVariable "GIT_CONFIG_COUNT") with
@@ -76,13 +79,15 @@ module private GitRunner =
         | "filter", ("clean" | "smudge" | "process")
         | "gpg", ("program" | "defaultkeycommand")
         | "merge", "driver"
-        | "core", "virtualfilesystem" -> Some (key, "")
+        | "mailmap", "file"
+        | "core", ("virtualfilesystem" | "attributesfile") -> Some (key, "")
         | "hook", _ when lastDot > firstDot -> Some (key.Substring(0, lastDot) + ".enabled", "false")
         | _ -> None
 
-    /// Settings that put the user's own programs, or none, in place of those the repository names.
+    let private isRepository scope = scope = "local" || scope = "worktree"
+
+    /// Settings that put the user's own programs and files, or none, in place of those the repository names.
     let private overrides (entries: (string * string * string) list) =
-        let isRepository scope = scope = "local" || scope = "worktree"
         let userValues =
             entries
             |> List.filter (fun (scope, _, _) -> not (isRepository scope))
@@ -107,17 +112,50 @@ module private GitRunner =
             | _ -> None)
         |> List.ofArray
 
-    let runGit (ctx: ToolContext) (gitArgs: string list) = task {
-        let! listed = start ctx fixedSettings [ "config"; "--list"; "--show-scope"; "-z" ]
+    /// The work tree that a git folder's own settings name, as git writes it for a submodule.
+    let private workTreeSetting (ctx: ToolContext) (gitFolder: string) =
+        [ "config.worktree"; "config" ]
+        |> List.map (fun name -> Path.Combine(gitFolder, name))
+        |> List.filter File.Exists
+        |> List.tryPick (fun file ->
+            match (start ctx None [] [ "config"; "--file"; file; "--get"; "core.worktree" ]).GetAwaiter().GetResult() with
+            | 0, output, _ -> Some (output.TrimEnd('\r', '\n'))
+            | _ -> None)
+
+    let runGit (ctx: ToolContext) (needsFiles: bool) (gitArgs: string list) = task {
+        let workTree =
+            // A repository that the user's environment names isn't the folder's choice.
+            if not (String.IsNullOrEmpty(Environment.GetEnvironmentVariable "GIT_DIR")) then None
+            else
+                match GitRepository.locate (workTreeSetting ctx) ctx.WorkingDirectory with
+                | Error message -> raise (GitUnavailable message)
+                | Ok None -> raise (GitUnavailable "This folder is not a git repository.")
+                | Ok (Some repository) when repository.IsBare && needsFiles ->
+                    raise (GitUnavailable "This git repository has no working files.")
+                | Ok (Some repository) -> Some repository.WorkTree
+        let! listed = start ctx workTree fixedSettings [ "config"; "--list"; "--show-scope"; "-z" ]
         match listed with
         | 0, output, _ ->
             let entries = parseSettings output
-            if entries |> List.exists (fun (scope, key, _) -> scope = "command" && key = "core.hookspath") then
-                return! start ctx (fixedSettings @ overrides entries) gitArgs
-            else
-                return raise (GitUnavailable "git 2.31 or later is required")
+            if not (entries |> List.exists (fun (scope, key, _) -> scope = "command" && key = "core.hookspath")) then
+                raise (GitUnavailable "git 2.31 or later is required")
+            if entries |> List.exists (fun (scope, key, value) ->
+                isRepository scope && key.StartsWith "extensions." && value.Contains '/') then
+                raise (GitUnavailable "Git inspection is not available here: this repository keeps its data in another place.")
+            return! start ctx workTree (fixedSettings @ overrides entries) gitArgs
         | failed -> return failed
     }
+
+    /// What went wrong, in fixed words: git's own messages can quote lines of the files it reads.
+    let describeError (exitCode: int) (stderr: string) =
+        let mentions (words: string list) = words |> List.exists (fun w -> stderr.Contains(w, StringComparison.OrdinalIgnoreCase))
+        if mentions [ "not a git repository" ] then "This folder is not a git repository."
+        elif mentions [ "dubious ownership" ] then
+            "Git refuses this folder because it belongs to another user. To allow it, add the folder to safe.directory in your git settings."
+        elif mentions [ "does not have any commits yet"; "ambiguous argument 'HEAD'" ] then "This repository has no commits yet."
+        elif mentions [ "lazy fetching disabled"; "promisor remote" ] then
+            "Some objects of this partial clone are missing, and they are not downloaded here."
+        else sprintf "Git failed with exit code %d. Run the command in a terminal to see the reason." exitCode
 
 /// Read-only git inspection tool (status, diff, log, branch, show).
 type GitTool() =
@@ -148,15 +186,15 @@ type GitTool() =
                     return { Output = sprintf "Unsupported git command '%s'. Supported: status, diff, log, branch, show." command; IsError = true }
                 | Some gitArgs ->
                     try
-                        let! (exitCode, stdout, stderr) = GitRunner.runGit ctx gitArgs
+                        let! (exitCode, stdout, stderr) = GitRunner.runGit ctx (List.contains gitArgs.Head [ "status"; "diff" ]) gitArgs
                         let combined =
-                            if String.IsNullOrWhiteSpace stderr then stdout
-                            else stdout + "\n" + stderr
+                            if exitCode = 0 then stdout
+                            else stdout + "\n" + GitRunner.describeError exitCode stderr
                         let text = if combined.Length > 32000 then combined.Substring(0, 32000) + "\n...[truncated]" else combined
                         let output =
                             if String.IsNullOrWhiteSpace text then
                                 sprintf "git %s: (no output, exit code %d)" command exitCode
-                            else text.TrimEnd()
+                            else text.Trim('\r', '\n').TrimEnd()
                         return { Output = output; IsError = exitCode <> 0 }
                     with
                     | GitRunner.GitUnavailable message ->

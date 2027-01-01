@@ -16,7 +16,7 @@ module Policy =
         candidate.Equals(rootFull, comparison) || candidate.StartsWith(normalizedRoot, comparison)
 
     /// Follow every symbolic link in an absolute path, including links whose target does not exist yet.
-    let private realPath (path: string) : string =
+    let internal realPath (path: string) : string =
         let separators = [| Path.DirectorySeparatorChar; Path.AltDirectorySeparatorChar |]
         let partsOf (p: string) = p.Split(separators, StringSplitOptions.RemoveEmptyEntries) |> List.ofArray
         let rec walk (current: string) (parts: string list) (links: int) =

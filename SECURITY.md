@@ -23,6 +23,7 @@ The maintainer will answer in the report, and you can work on the fix together t
 For example:
 
 - a file tool that reads or writes outside the workspace, including through symbolic links, or writes when writing is off
+- a git tool that shows files or history from outside the repository
 - a git or shell tool that does more than documented, or a shell tool that runs while it is off
 - `SAMAY_OFFLINE=true` accepting a model or embeddings address that isn't on this machine
 - API keys or stored memories that leak into error messages or output

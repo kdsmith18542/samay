@@ -45,6 +45,7 @@ Not published yet. Samay was rewritten as a local MCP memory server and a set of
 ### Security
 
 - `samay mcp --project DIR` and `--project-id ID` limit the MCP server to one project: it can't read, link or delete records of other projects, also by id. Without them, it serves all projects as before.
+- Git inspection shows only the repository's own files and history, and stops with a message when a repository relies on files outside its folder, as clones made with `--shared`, `--reference` or `--separate-git-dir` do. Linked worktrees and submodules work as before.
 - Git inspection ignores repository-supplied programs, and always runs the git that is installed on `PATH`. It needs git 2.31 or later, doesn't download missing objects, and shows a submodule as changed only when it is at another commit.
 - Redaction also covers names such as `PGPASSWORD`, `DB_PASS` and `dbPassword`, passwords in command-line options and `curl -u`, cookies, escaped JSON, more service tokens and webhook addresses. The capture hook redacts before it shortens text.
 - Common API keys, tokens, private keys, authorization headers and credential assignments are redacted before memories, workflows, failures and audit events are stored. Redaction is best-effort.

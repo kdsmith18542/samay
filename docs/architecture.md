@@ -41,6 +41,7 @@ A new run replaces changed entries and removes those of deleted files, in one tr
 - Common secrets are redacted before memories, workflows, failures and audit events are stored.
 - File tools resolve symbolic links first, and refuse paths outside the workspace.
 - The git tool needs git 2.31 or later. It ignores the programs that a repository names in its own settings, such as filters, hooks, external diffs and file watchers, and doesn't look for changes inside submodules or download missing objects. Filters from the user's own git settings still run.
+- The git tool shows only the files and history of the repository that the folder belongs to. It stops with a message when a repository relies on files outside its own folder, such as objects borrowed from another clone. Linked worktrees and submodules work. Git's error messages are replaced with fixed ones.
 - `ProjectScope` limits the stores to one project. The MCP server uses it when it is started for one project.
 - Writing files and running shell commands must be turned on.
 - In offline mode, addresses that aren't on this machine are refused.

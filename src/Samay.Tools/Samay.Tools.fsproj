@@ -10,6 +10,7 @@
     <Compile Include="Policy.fs" />
     <Compile Include="FileTools.fs" />
     <Compile Include="ShellTool.fs" />
+    <Compile Include="GitRepository.fs" />
     <Compile Include="GitTool.fs" />
     <Compile Include="CodeScan.fs" />
     <Compile Include="DefaultTools.fs" />
