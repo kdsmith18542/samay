@@ -141,6 +141,7 @@ let checks () =
     checkContains "samay doctor" "Samay doctor" out
     checkContains "samay doctor" "ok, reachable" out
     checkContains "samay doctor" "provider   : mock" out
+    checkContains "samay doctor" "built-in local neural embedder" out
     let doctorDb = Path.Combine(dataDir, "samay.db")
     if not (File.Exists doctorDb) then fail (sprintf "samay doctor did not create %s" doctorDb)
     ok "samay doctor creates and reaches the SQLite database offline"
@@ -208,6 +209,10 @@ let checks () =
     checkContains "linked failure search" "Solved by workflow #1" out
     checkContains "linked failure search" "busy_timeout=5000" out
     let code, out, err =
+        run tempRoot toolPath (["failures"; "search"; "why can't sqlite write concurrently"] @ linkCommon) None 60000
+    checkExit "semantic failure search" code out err
+    checkContains "semantic failure search" "Database locked" out
+    let code, out, err =
         run tempRoot toolPath
             (["failures"; "record"; "--title"; "Second failure"; "--description"; "Another lock"
               "--error"; "SQLITE_BUSY again"; "--attempt"; "sqlite3 migrate"] @ linkCommon) None 60000
@@ -254,7 +259,8 @@ let checks () =
     checkContains "search of indexed docs" "zanzibar key rotates" (indexed [ "memory"; "search"; "zanzibar" ])
     File.Delete(Path.Combine(docs, "old.md"))
     indexed [ "index"; "--project"; docs ] |> ignore
-    if (indexed [ "memory"; "search"; "walrus" ]).Trim() <> "[]" then
+    let walrusResults = indexed [ "memory"; "search"; "walrus" ]
+    if walrusResults.Contains("old.md", StringComparison.Ordinal) || walrusResults.Contains("The walrus setting is enabled", StringComparison.Ordinal) then
         fail "samay index kept the text of a deleted file"
     ok "samay index covers whole documents and drops deleted files"
 

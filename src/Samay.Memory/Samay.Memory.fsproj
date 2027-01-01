@@ -8,9 +8,14 @@
 
   <ItemGroup>
     <Compile Include="Text.fs" />
+    <Compile Include="LocalEmbedding.fs" />
     <Compile Include="HashEmbedder.fs" />
     <Compile Include="RecallBenchmark.fs" />
     <Compile Include="SqliteMemoryStore.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources/local-embedding.bin" LogicalName="Samay.Memory.local-embedding.bin" />
   </ItemGroup>
 
   <ItemGroup>

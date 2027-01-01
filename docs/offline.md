@@ -14,6 +14,6 @@ On the other machine, check that it works, and set `samay mcp` up in your MCP cl
 /opt/samay/samay doctor
 ```
 
-To use `samay ask` or search by meaning, run a local model server and [set its address](command-line.md#settings). Set `SAMAY_OFFLINE=true` to refuse any address that isn't on the machine.
+Search by meaning works offline with the built-in local embedder. To use `samay ask`, run a local model server and [set its address](command-line.md#settings). Set `SAMAY_OFFLINE=true` to refuse any address that isn't on the machine.
 
 Back up `~/.samay/samay.db` to keep your memory.

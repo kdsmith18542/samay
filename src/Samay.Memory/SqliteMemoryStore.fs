@@ -84,7 +84,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             Tags TEXT NOT NULL,
                             Verified INTEGER NOT NULL,
                             Evidence TEXT NOT NULL DEFAULT '',
-                            CreatedAt TEXT NOT NULL
+                            CreatedAt TEXT NOT NULL,
+                            Embedding BLOB
                         );
                         CREATE TABLE IF NOT EXISTS failures (
                             Id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -94,7 +95,8 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                             Error TEXT NOT NULL,
                             Attempt TEXT NOT NULL,
                             CreatedAt TEXT NOT NULL,
-                            ResolvedByWorkflowId INTEGER
+                            ResolvedByWorkflowId INTEGER,
+                            Embedding BLOB
                         );
                         CREATE TABLE IF NOT EXISTS audit_events (
                             Id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -125,8 +127,21 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                         use alter = conn.CreateCommand()
                         alter.CommandText <- "ALTER TABLE failures ADD COLUMN ResolvedByWorkflowId INTEGER"
                         alter.ExecuteNonQuery() |> ignore
+                    // v3 databases have no embeddings for workflows and failures.
+                    use checkWorkflowEmbedding = conn.CreateCommand()
+                    checkWorkflowEmbedding.CommandText <- "SELECT COUNT(*) FROM pragma_table_info('workflows') WHERE name = 'Embedding'"
+                    if Convert.ToInt64(checkWorkflowEmbedding.ExecuteScalar()) = 0L then
+                        use alter = conn.CreateCommand()
+                        alter.CommandText <- "ALTER TABLE workflows ADD COLUMN Embedding BLOB"
+                        alter.ExecuteNonQuery() |> ignore
+                    use checkFailureEmbedding = conn.CreateCommand()
+                    checkFailureEmbedding.CommandText <- "SELECT COUNT(*) FROM pragma_table_info('failures') WHERE name = 'Embedding'"
+                    if Convert.ToInt64(checkFailureEmbedding.ExecuteScalar()) = 0L then
+                        use alter = conn.CreateCommand()
+                        alter.CommandText <- "ALTER TABLE failures ADD COLUMN Embedding BLOB"
+                        alter.ExecuteNonQuery() |> ignore
                     use cmd2 = conn.CreateCommand()
-                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '3')"
+                    cmd2.CommandText <- "INSERT OR REPLACE INTO schema_meta (Key, Value) VALUES ('version', '4')"
                     cmd2.ExecuteNonQuery() |> ignore
                     initialized <- true)
 
@@ -190,6 +205,12 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                 Tags = record.Tags |> List.map SecretRedaction.redact
                 CreatedAt = if record.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else record.CreatedAt
         }
+
+    let workflowEmbeddingText (workflow: WorkflowRecord) =
+        String.concat "\n" [ workflow.Title; workflow.Description; workflow.Plan; workflow.Result; String.concat " " workflow.Tags; workflow.Evidence ]
+
+    let failureEmbeddingText (failure: FailureRecord) =
+        String.concat "\n" [ failure.Title; failure.Description; failure.Error; failure.Attempt ]
 
     let writeMemoryAsync (conn: SqliteConnection) (tx: SqliteTransaction) (stored: MemoryRecord) (embedding: float32 array) (ct: CancellationToken) : Task<unit> = task {
         use cmd = conn.CreateCommand()
@@ -367,7 +388,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
     // -------------------- ILearningStore --------------------
 
     interface ILearningStore with
-        member _.RecordWorkflowAsync(workflow, ct) = task {
+        member this.RecordWorkflowAsync(workflow, ct) = task {
             ensureInitialized ()
             let evidence =
                 if isNull workflow.Evidence then ""
@@ -383,10 +404,11 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                     Verified = workflow.Verified && not (String.IsNullOrWhiteSpace evidence)
                     CreatedAt = if workflow.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else workflow.CreatedAt
             }
+            let! embedding = this.EmbedOneAsync(workflowEmbeddingText stored, ct)
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             cmd.CommandText <-
-                "INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, Evidence, CreatedAt) VALUES ($project, $title, $description, $plan, $result, $tags, $verified, $evidence, $created); SELECT last_insert_rowid();"
+                "INSERT INTO workflows (ProjectId, Title, Description, Plan, Result, Tags, Verified, Evidence, CreatedAt, Embedding) VALUES ($project, $title, $description, $plan, $result, $tags, $verified, $evidence, $created, $embedding); SELECT last_insert_rowid();"
             cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
             cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
             cmd.Parameters.AddWithValue("$description", stored.Description) |> ignore
@@ -396,42 +418,61 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             cmd.Parameters.AddWithValue("$verified", if stored.Verified then 1 else 0) |> ignore
             cmd.Parameters.AddWithValue("$evidence", stored.Evidence) |> ignore
             cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
+            cmd.Parameters.AddWithValue("$embedding", box (encodeEmbedding embedding)) |> ignore
             let! newId = cmd.ExecuteScalarAsync(ct)
             return { stored with Id = Convert.ToInt64 newId }
         }
 
-        member _.SearchWorkflowsAsync(query, projectId, limit, ct) = task {
+        member this.SearchWorkflowsAsync(query, projectId, limit, ct) = task {
             ensureInitialized ()
             let limit = if limit > 0 then limit else 10
+            let blankQuery = String.IsNullOrWhiteSpace query
             let queryTokens = Text.queryTokens query
             let querySet = Set.ofList queryTokens
+            let! queryVector = if blankQuery then Task.FromResult [||] else this.EmbedOneAsync(query, ct)
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
-            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt, Evidence FROM workflows" + filter + " ORDER BY Id DESC"
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Plan, Result, Tags, Verified, CreatedAt, Evidence, Embedding FROM workflows" + filter + " ORDER BY Id DESC"
             match projectId with
             | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
             | None -> ()
             use! reader = cmd.ExecuteReaderAsync(ct)
-            let rows = ResizeArray<WorkflowRecord>()
+            let rows = ResizeArray<WorkflowRecord * float32 array>()
             while reader.Read() do
-                rows.Add(readWorkflow reader)
-            let blankQuery = String.IsNullOrWhiteSpace query
-            return
-                rows
-                |> Seq.map (fun w ->
-                    let doc = w.Title + " " + w.Description + " " + w.Plan + " " + String.concat " " w.Tags
+                let workflow = readWorkflow reader
+                let embedding = if reader.IsDBNull 10 then [||] else decodeEmbedding (reader.GetFieldValue<byte[]>(10))
+                rows.Add(workflow, embedding)
+            let prepared = ResizeArray<WorkflowRecord * float32 array>()
+            for workflow, embedding in rows do
+                let! vector = task {
+                    if blankQuery || queryVector.Length = 0 || embedding.Length = queryVector.Length then
+                        return embedding
+                    else
+                        return! this.EmbedOneAsync(workflowEmbeddingText workflow, ct)
+                }
+                prepared.Add(workflow, vector)
+            let hits =
+                prepared
+                |> Seq.map (fun (workflow, embedding) ->
+                    let doc = workflowEmbeddingText workflow
+                    let lex =
+                        if blankQuery then 0.0
+                        else 0.5 * Text.jaccard querySet (Text.tokenSet doc) + 0.5 * Text.coverage queryTokens doc
+                    let cos =
+                        if queryVector.Length > 0 && embedding.Length = queryVector.Length then Vectors.cosine queryVector embedding
+                        else 0.0
                     let score =
                         if blankQuery then 1.0
-                        else
-                            let docSet = Text.tokenSet doc
-                            0.5 * Text.jaccard querySet docSet + 0.5 * Text.coverage queryTokens doc
-                    w, score)
-                |> Seq.filter (fun (_, score) -> blankQuery || score > 0.0)
-                |> Seq.sortByDescending snd
+                        elif cos > 0.0 then 0.6 * cos + 0.4 * lex
+                        else 0.7 * lex
+                    workflow, score, lex, cos)
+                |> Seq.filter (fun (_, _, lex, cos) -> blankQuery || lex > 0.0 || cos > 0.15)
+                |> Seq.sortByDescending (fun (_, score, _, _) -> score)
                 |> Seq.truncate limit
-                |> Seq.map fst
+                |> Seq.map (fun (workflow, _, _, _) -> workflow)
                 |> List.ofSeq
+            return hits
         }
 
         member _.GetWorkflowAsync(id, ct) = task {
@@ -444,7 +485,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             if reader.Read() then return Some (readWorkflow reader) else return None
         }
 
-        member _.RecordFailureAsync(failure, ct) = task {
+        member this.RecordFailureAsync(failure, ct) = task {
             ensureInitialized ()
             let stored = {
                 failure with
@@ -454,10 +495,11 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                     Attempt = SecretRedaction.redact failure.Attempt
                     CreatedAt = if failure.CreatedAt = DateTimeOffset.MinValue then DateTimeOffset.UtcNow else failure.CreatedAt
             }
+            let! embedding = this.EmbedOneAsync(failureEmbeddingText stored, ct)
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             cmd.CommandText <-
-                "INSERT INTO failures (ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId) VALUES ($project, $title, $description, $error, $attempt, $created, $resolved); SELECT last_insert_rowid();"
+                "INSERT INTO failures (ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId, Embedding) VALUES ($project, $title, $description, $error, $attempt, $created, $resolved, $embedding); SELECT last_insert_rowid();"
             cmd.Parameters.AddWithValue("$project", stored.ProjectId) |> ignore
             cmd.Parameters.AddWithValue("$title", stored.Title) |> ignore
             cmd.Parameters.AddWithValue("$description", stored.Description) |> ignore
@@ -465,36 +507,57 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
             cmd.Parameters.AddWithValue("$attempt", stored.Attempt) |> ignore
             cmd.Parameters.AddWithValue("$created", formatDate stored.CreatedAt) |> ignore
             cmd.Parameters.AddWithValue("$resolved", (match stored.ResolvedByWorkflowId with Some id -> box id | None -> box DBNull.Value)) |> ignore
+            cmd.Parameters.AddWithValue("$embedding", box (encodeEmbedding embedding)) |> ignore
             let! newId = cmd.ExecuteScalarAsync(ct)
             return { stored with Id = Convert.ToInt64 newId }
         }
 
-        member _.SearchFailuresAsync(query, projectId, limit, ct) = task {
+        member this.SearchFailuresAsync(query, projectId, limit, ct) = task {
             ensureInitialized ()
             let limit = if limit > 0 then limit else 10
             let queryTokens = Text.queryTokens query
             let querySet = Set.ofList queryTokens
+            let! queryVector = if String.IsNullOrWhiteSpace query then Task.FromResult [||] else this.EmbedOneAsync(query, ct)
             use conn = openConn ()
             use cmd = conn.CreateCommand()
             let filter = if projectId.IsSome then " WHERE ProjectId = $project" else ""
-            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId FROM failures" + filter + " ORDER BY Id DESC"
+            cmd.CommandText <- "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId, Embedding FROM failures" + filter + " ORDER BY Id DESC"
             match projectId with
             | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
             | None -> ()
             use! reader = cmd.ExecuteReaderAsync(ct)
-            let rows = ResizeArray<FailureRecord>()
+            let rows = ResizeArray<FailureRecord * float32 array>()
             while reader.Read() do
-                rows.Add(readFailure reader)
-            return
-                rows
-                |> Seq.map (fun f ->
-                    let doc = String.concat " " [ f.Title; f.Description; f.Error; f.Attempt ]
-                    f, 0.5 * Text.jaccard querySet (Text.tokenSet doc) + 0.5 * Text.coverage queryTokens doc)
-                |> Seq.filter (fun (_, score) -> score > 0.0)
-                |> Seq.sortByDescending snd
+                let failure = readFailure reader
+                let embedding = if reader.IsDBNull 8 then [||] else decodeEmbedding (reader.GetFieldValue<byte[]>(8))
+                rows.Add(failure, embedding)
+            let prepared = ResizeArray<FailureRecord * float32 array>()
+            for failure, embedding in rows do
+                let! vector = task {
+                    if queryVector.Length = 0 || embedding.Length = queryVector.Length then
+                        return embedding
+                    else
+                        return! this.EmbedOneAsync(failureEmbeddingText failure, ct)
+                }
+                prepared.Add(failure, vector)
+            let hits =
+                prepared
+                |> Seq.map (fun (failure, embedding) ->
+                    let doc = failureEmbeddingText failure
+                    let lex = 0.5 * Text.jaccard querySet (Text.tokenSet doc) + 0.5 * Text.coverage queryTokens doc
+                    let cos =
+                        if queryVector.Length > 0 && embedding.Length = queryVector.Length then Vectors.cosine queryVector embedding
+                        else 0.0
+                    let score =
+                        if cos > 0.0 then 0.6 * cos + 0.4 * lex
+                        else 0.7 * lex
+                    failure, score, lex, cos)
+                |> Seq.filter (fun (_, _, lex, cos) -> lex > 0.0 || cos > 0.15)
+                |> Seq.sortByDescending (fun (_, score, _, _) -> score)
                 |> Seq.truncate limit
-                |> Seq.map fst
+                |> Seq.map (fun (failure, _, _, _) -> failure)
                 |> List.ofSeq
+            return hits
         }
 
         member _.ListFailuresAsync(projectId, limit, ct) = task {

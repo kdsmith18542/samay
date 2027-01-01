@@ -18,7 +18,7 @@ type ProviderConfig = {
 
 [<CLIMutable>]
 type EmbeddingConfig = {
-    Kind: string          // "http"
+    Kind: string          // "http" | "local" | "hash"
     BaseUrl: string
     Model: string
     ApiKey: string option

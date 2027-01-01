@@ -85,10 +85,15 @@ module SamayAgent =
     let createEmbedder (config: SamayConfig) : IEmbeddingClient =
         match config.Embeddings with
         | Some e ->
-            if config.Offline && not (Config.isLoopbackUrl e.BaseUrl) then
-                raise (InvalidOperationException(sprintf "Offline mode forbids a non-local embedding URL: %s" e.BaseUrl))
-            HttpEmbeddingClient(e.BaseUrl, e.Model, e.Dimensions, ?apiKey = e.ApiKey) :> IEmbeddingClient
-        | None -> HashEmbedder() :> IEmbeddingClient
+            let kind = if isNull e.Kind then "" else e.Kind.Trim().ToLowerInvariant()
+            match kind with
+            | "local" -> LocalEmbeddingClient() :> IEmbeddingClient
+            | "hash" -> HashEmbedder() :> IEmbeddingClient
+            | _ ->
+                if config.Offline && not (Config.isLoopbackUrl e.BaseUrl) then
+                    raise (InvalidOperationException(sprintf "Offline mode forbids a non-local embedding URL: %s" e.BaseUrl))
+                HttpEmbeddingClient(e.BaseUrl, e.Model, e.Dimensions, ?apiKey = e.ApiKey) :> IEmbeddingClient
+        | None -> LocalEmbeddingClient() :> IEmbeddingClient
 
     /// Create an agent using explicit components (useful for tests and custom wiring).
     let createWith (config: SamayConfig) (llm: ILLMClient) (memory: IMemoryStore) (learning: ILearningStore) (audit: IAuditLog) (tools: ToolRegistry) : SamayAgent =
