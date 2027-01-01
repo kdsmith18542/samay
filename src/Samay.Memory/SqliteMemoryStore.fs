@@ -645,46 +645,43 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
     // -------------------- IStatsStore --------------------
 
     interface IStatsStore with
-        member this.GetProjectStatsAsync(projectId, ct) = task {
+        member this.GetProjectStatsAsync(projectId, since, ct) = task {
             ensureInitialized ()
             use conn = openConn ()
-            let count (sql: string) = task {
-                use cmd = conn.CreateCommand()
-                cmd.CommandText <- sql
+            let addParams (cmd: SqliteCommand) =
                 match projectId with
                 | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
                 | None -> ()
+                match since with
+                | Some date -> cmd.Parameters.AddWithValue("$since", formatDate (date.ToUniversalTime())) |> ignore
+                | None -> ()
+            let whereWith (extra: string list) =
+                let clauses = ResizeArray<string>()
+                if projectId.IsSome then clauses.Add "ProjectId = $project"
+                if since.IsSome then clauses.Add "CreatedAt >= $since"
+                for clause in extra do clauses.Add clause
+                if clauses.Count = 0 then "" else " WHERE " + String.concat " AND " clauses
+            let count (sql: string) = task {
+                use cmd = conn.CreateCommand()
+                cmd.CommandText <- sql
+                addParams cmd
                 let! value = cmd.ExecuteScalarAsync(ct)
                 return Convert.ToInt32(value, Globalization.CultureInfo.InvariantCulture)
             }
-            let projectWhere = if projectId.IsSome then " WHERE ProjectId = $project" else ""
-            let! memories = count ("SELECT COUNT(*) FROM memories" + projectWhere)
-            let indexWhere =
-                if projectId.IsSome then
-                    " WHERE ProjectId = $project AND Kind IN ('project-index', 'code-chunk', 'doc-chunk')"
-                else
-                    " WHERE Kind IN ('project-index', 'code-chunk', 'doc-chunk')"
-            let! indexEntries = count ("SELECT COUNT(*) FROM memories" + indexWhere)
-            let! failures = count ("SELECT COUNT(*) FROM failures" + projectWhere)
-            let linkedWhere =
-                if projectId.IsSome then " WHERE ProjectId = $project AND ResolvedByWorkflowId IS NOT NULL"
-                else " WHERE ResolvedByWorkflowId IS NOT NULL"
-            let! linkedFailures = count ("SELECT COUNT(*) FROM failures" + linkedWhere)
-            let! workflows = count ("SELECT COUNT(*) FROM workflows" + projectWhere)
-            let verifiedWhere =
-                if projectId.IsSome then " WHERE ProjectId = $project AND Verified <> 0 AND Evidence <> ''"
-                else " WHERE Verified <> 0 AND Evidence <> ''"
-            let! verifiedWorkflows = count ("SELECT COUNT(*) FROM workflows" + verifiedWhere)
+            let! memories = count ("SELECT COUNT(*) FROM memories" + whereWith [])
+            let! indexEntries = count ("SELECT COUNT(*) FROM memories" + whereWith [ "Kind IN ('project-index', 'code-chunk', 'doc-chunk')" ])
+            let! failures = count ("SELECT COUNT(*) FROM failures" + whereWith [])
+            let! linkedFailures = count ("SELECT COUNT(*) FROM failures" + whereWith [ "ResolvedByWorkflowId IS NOT NULL" ])
+            let! workflows = count ("SELECT COUNT(*) FROM workflows" + whereWith [])
+            let! verifiedWorkflows = count ("SELECT COUNT(*) FROM workflows" + whereWith [ "Verified <> 0"; "Evidence <> ''" ])
 
             let! failureRows = task {
                 use cmd = conn.CreateCommand()
                 cmd.CommandText <-
                     "SELECT Id, ProjectId, Title, Description, Error, Attempt, CreatedAt, ResolvedByWorkflowId, Embedding FROM failures"
-                    + projectWhere
+                    + whereWith []
                     + " ORDER BY Id ASC"
-                match projectId with
-                | Some p -> cmd.Parameters.AddWithValue("$project", p) |> ignore
-                | None -> ()
+                addParams cmd
                 use! reader = cmd.ExecuteReaderAsync(ct)
                 let rows = ResizeArray<FailureRecord * float32 array>()
                 while reader.Read() do
@@ -720,6 +717,7 @@ type SqliteMemoryStore(dbPath: string, embedder: IEmbeddingClient) =
                     if isRepeat then repeated <- repeated + 1
             return {
                 ProjectId = projectId
+                Since = since
                 Memories = memories
                 Notes = memories - indexEntries
                 IndexEntries = indexEntries

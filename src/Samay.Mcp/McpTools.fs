@@ -352,20 +352,33 @@ module McpTools =
                     Description = "Summarize memories, failed attempts, repeated failures, linked solutions and workflows for a project or all projects."
                     Parameters = [
                         p "projectId" "string" "Project identifier (omit for all projects)" false
+                        p "since" "string" "Only count records since a date like 2027-01-01 or a duration like 24h, 7d or 2w" false
                     ]
                 }
                 Handler = fun args ct -> task {
                     let projectId = Map.tryFind "projectId" args |> Option.filter (fun s -> not (String.IsNullOrWhiteSpace s))
-                    let! summary = stats.GetProjectStatsAsync(projectId, ct)
-                    let scope =
-                        match summary.ProjectId with
-                        | Some id -> sprintf "project=%s" id
-                        | None -> "project=all"
-                    return
-                        ok (
-                            sprintf "%s memories=%d notes=%d index_entries=%d failures=%d repeated_failures=%d repeat_rate=%.2f linked_failures=%d workflows=%d verified_workflows=%d"
-                                scope summary.Memories summary.Notes summary.IndexEntries summary.Failures
-                                summary.RepeatedFailures summary.RepeatRate summary.LinkedFailures summary.Workflows summary.VerifiedWorkflows)
+                    let sinceResult =
+                        match Map.tryFind "since" args with
+                        | Some text when not (String.IsNullOrWhiteSpace text) ->
+                            StatsWindow.parseSince DateTimeOffset.UtcNow text |> Result.map Some
+                        | _ -> Ok None
+                    match sinceResult with
+                    | Error message -> return fail message
+                    | Ok since ->
+                        let! summary = stats.GetProjectStatsAsync(projectId, since, ct)
+                        let scope =
+                            match summary.ProjectId with
+                            | Some id -> sprintf "project=%s" id
+                            | None -> "project=all"
+                        let window =
+                            match summary.Since with
+                            | Some date -> sprintf " since=%s" (date.ToString("yyyy-MM-dd"))
+                            | None -> ""
+                        return
+                            ok (
+                                sprintf "%s%s memories=%d notes=%d index_entries=%d failures=%d repeated_failures=%d repeat_rate=%.2f linked_failures=%d workflows=%d verified_workflows=%d"
+                                    scope window summary.Memories summary.Notes summary.IndexEntries summary.Failures
+                                    summary.RepeatedFailures summary.RepeatRate summary.LinkedFailures summary.Workflows summary.VerifiedWorkflows)
                 }
             }
         ]

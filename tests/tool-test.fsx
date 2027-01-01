@@ -235,6 +235,9 @@ let checks () =
     let code, out, err = run tempRoot toolPath (["stats"] @ linkCommon) None 60000
     checkExit "samay stats text" code out err
     checkContains "samay stats text" "Samay stats for project 'linkp'" out
+    let code, out, err = run tempRoot toolPath (["stats"; "--since"; "7d"; "--json"] @ linkCommon) None 60000
+    checkExit "samay stats since" code out err
+    checkContains "samay stats since" "\"failures\": 2" out
     ok "samay stats summarizes memories, failures, repeats and workflows"
 
     let settingsPath = Path.Combine(tempRoot, "claude-settings.json")

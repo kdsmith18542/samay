@@ -27,6 +27,7 @@ Run `samay --help` for the list of commands and options.
 | `--workflow ID` | the workflow to link in `samay failures link` |
 | `--resolves-failure ID` | the failure that a new workflow solved |
 | `--include-index` | let `memory recent` include indexed files and chunks |
+| `--since WHEN` | stats window: a date like `2027-01-01` or a duration like `24h`, `7d` or `2w` |
 | `--settings FILE` | the Claude Code settings file for `samay hook install claude` (default `~/.claude/settings.json`) |
 | `--json` | print JSON |
 
@@ -59,7 +60,7 @@ Common API keys, tokens, private keys, authorization headers and `password=...`-
 
 ## Stats and recent memories
 
-`samay stats [--project-id ID] [--json]` prints counts of memories, notes, index entries, failures, linked failures and workflows, plus repeated failures. A failure counts as repeated when its embedding is at least 0.8 similar to an earlier failure in the same project. The MCP `project_stats` tool returns the same numbers.
+`samay stats [--project-id ID] [--since WHEN] [--json]` prints counts of memories, notes, index entries, failures, linked failures and workflows, plus repeated failures. A failure counts as repeated when its embedding is at least 0.8 similar to an earlier failure in the same project. The MCP `project_stats` tool returns the same numbers and also accepts `since`.
 
 `samay memory recent` and the MCP `memory_recent` tool leave out indexed files and chunks by default. Pass `--include-index` or `includeIndex: true` to include them.
 

@@ -19,6 +19,9 @@ has() { grep -qF -- "$1" "$nuspec" || fail "$p lacks $1"; }
 for id in "${libraries[@]}" Samay.Cli; do
   p=$packages/$id.$version.nupkg
   files=$(unzip -Z1 "$p")
+  for extra in README.md THIRD-PARTY-NOTICES.md; do
+    grep -qxF "$extra" <<< "$files" || fail "$p lacks $extra"
+  done
   for tfm in net10.0 net11.0; do
     if [ "$id" = Samay.Cli ]; then
       expected=(samay.dll samay.deps.json samay.runtimeconfig.json DotnetToolSettings.xml "${libraries[@]/%/.dll}")

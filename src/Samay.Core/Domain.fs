@@ -110,6 +110,7 @@ type FailureRecord = {
 [<CLIMutable>]
 type ProjectStats = {
     ProjectId: string option
+    Since: DateTimeOffset option
     Memories: int
     Notes: int
     IndexEntries: int
@@ -158,3 +159,32 @@ type AgentRunResult = {
     Model: string
     Duration: TimeSpan
 }
+
+/// Parsing helpers for stats date filters.
+module StatsWindow =
+
+    /// Parse a date such as 2027-01-01 or a duration such as 24h, 7d or 2w.
+    let parseSince (now: DateTimeOffset) (text: string) : Result<DateTimeOffset, string> =
+        let trimmed = if isNull text then "" else text.Trim()
+        let invalid () =
+            Error (sprintf "Invalid since value '%s'. Use a date like 2027-01-01 or a duration like 24h, 7d or 2w." trimmed)
+        if trimmed = "" then invalid ()
+        else
+            let lower = trimmed.ToLowerInvariant()
+            let last = lower.[lower.Length - 1]
+            let relativeUnit =
+                match last with
+                | 'h' -> Some (fun (value: float) -> TimeSpan.FromHours value)
+                | 'd' -> Some (fun (value: float) -> TimeSpan.FromDays value)
+                | 'w' -> Some (fun (value: float) -> TimeSpan.FromDays(value * 7.0))
+                | _ -> None
+            match relativeUnit with
+            | Some fromAmount when lower.Length > 1 ->
+                let numberText = lower.Substring(0, lower.Length - 1)
+                match Double.TryParse(numberText, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+                | true, value when value > 0.0 -> Ok (now - fromAmount value)
+                | _ -> invalid ()
+            | _ ->
+                match DateTimeOffset.TryParse(trimmed, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.AssumeUniversal ||| Globalization.DateTimeStyles.AdjustToUniversal) with
+                | true, date -> Ok date
+                | _ -> invalid ()

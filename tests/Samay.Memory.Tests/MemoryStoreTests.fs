@@ -336,8 +336,9 @@ let ``project stats count memories, repeats, links and verified workflows`` () :
     let! _ = learning.RecordWorkflowAsync(workflow "  ", CancellationToken.None)
     let! linked = learning.LinkFailureToWorkflowAsync(first.Id, proven.Id, CancellationToken.None)
     Assert.True(linked)
-    let! stats = statsStore.GetProjectStatsAsync(Some "p1", CancellationToken.None)
+    let! stats = statsStore.GetProjectStatsAsync(Some "p1", None, CancellationToken.None)
     Assert.Equal(Some "p1", stats.ProjectId)
+    Assert.Equal(None, stats.Since)
     Assert.Equal(2, stats.Memories)
     Assert.Equal(1, stats.Notes)
     Assert.Equal(1, stats.IndexEntries)
@@ -347,9 +348,33 @@ let ``project stats count memories, repeats, links and verified workflows`` () :
     Assert.Equal(1, stats.LinkedFailures)
     Assert.Equal(2, stats.Workflows)
     Assert.Equal(1, stats.VerifiedWorkflows)
-    let! all = statsStore.GetProjectStatsAsync(None, CancellationToken.None)
+    let! all = statsStore.GetProjectStatsAsync(None, None, CancellationToken.None)
     Assert.Equal(None, all.ProjectId)
     Assert.Equal(3, all.Failures)
+}
+
+[<Fact>]
+let ``project stats can be limited to a recent time window`` () : Task = task {
+    let store, _ = mkStoreWith (LocalEmbeddingClient() :> IEmbeddingClient)
+    let memoryStore = store :> IMemoryStore
+    let learning = store :> ILearningStore
+    let statsStore = store :> IStatsStore
+    let now = DateTimeOffset.UtcNow
+    let! _ = memoryStore.StoreAsync({ memory "p1" "note" "Old note" "old" with CreatedAt = now.AddDays(-10.0) }, CancellationToken.None)
+    let! _ = memoryStore.StoreAsync(memory "p1" "note" "New note" "new", CancellationToken.None)
+    let! _ = learning.RecordFailureAsync({ failure "Old failure" "d" "e" "a" with CreatedAt = now.AddDays(-10.0) }, CancellationToken.None)
+    let! _ = learning.RecordFailureAsync(failure "New failure" "d" "e" "a", CancellationToken.None)
+    let! _ = learning.RecordWorkflowAsync({ workflow "tests pass" with CreatedAt = now.AddDays(-10.0) }, CancellationToken.None)
+    let since = now.AddDays(-1.0)
+    let! recent = statsStore.GetProjectStatsAsync(Some "p1", Some since, CancellationToken.None)
+    Assert.Equal(Some since, recent.Since)
+    Assert.Equal(1, recent.Memories)
+    Assert.Equal(1, recent.Failures)
+    Assert.Equal(0, recent.Workflows)
+    let! all = statsStore.GetProjectStatsAsync(Some "p1", None, CancellationToken.None)
+    Assert.Equal(2, all.Memories)
+    Assert.Equal(2, all.Failures)
+    Assert.Equal(1, all.Workflows)
 }
 
 [<Fact>]
